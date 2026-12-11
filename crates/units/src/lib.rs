@@ -71,6 +71,8 @@ pub mod derived {
     pub type PerAmount = Q<Z0, Z0, Z0, Z0, Z0, N1, Z0>;
     /// Temperature per pressure, K Pa⁻¹ = K m s² kg⁻¹ (Joule–Thomson coefficient).
     pub type JouleThomsonCoefficient = Q<P1, N1, P2, Z0, P1, Z0, Z0>;
+    /// Pressure per temperature, Pa K⁻¹ = kg m⁻¹ s⁻² K⁻¹ ((∂p/∂T)_v).
+    pub type PressureCoefficient = Q<N1, P1, N2, Z0, N1, Z0, Z0>;
 }
 
 #[cfg(test)]

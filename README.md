@@ -71,9 +71,20 @@ Rayleigh–Bénard onset at Ra 1708.1 (theory 1707.76); heated-cavity Nusselt
 numbers within 0.2 % of de Vahl Davis (1983). Model card:
 `docs/models/boussinesq-flow.md`.
 
-Next: **M2b** rigid-body rotation (Euler's equations), and M3 follow-ups: ice
-(IAPWS R10-06), a (ρ, u) flash for fluid solvers, and water transport
-properties.
+**M3b Ice and phase changes** (`worldsim-thermo::ice`, `::phase`)
+
+Ice Ih from IAPWS-06 (official check table to the last printed digit), the
+IAPWS R14-08 melting curves of ices Ih, III, V, VI, VII and the sublimation
+curve, and phase equilibria by equal Gibbs energy between ice and IAPWS-95
+water. The melting point at 1 atm comes out at 273.152519 K with 333.4 kJ/kg
+of latent heat; the Gibbs route and R14-08 agree within 0.5 mK. A (p, h)
+equilibrium covers ice, melting, liquid, boiling and steam; a (ρ, u)
+equilibrium gives flow solvers the state from their conserved variables.
+Model cards `docs/models/ice-ih.md`, `docs/models/water-phases.md`.
+
+Next: **M2b** rigid-body rotation (Euler's equations), and water follow-ups:
+transport properties (viscosity, thermal conductivity) and an ice-aware
+(ρ, u) equilibrium for freezing flow cells.
 
 ## Build and test
 
