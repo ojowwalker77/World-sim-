@@ -280,6 +280,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "worldsim-radiation"
+version = "0.1.0"
+dependencies = [
+ "worldsim-constants",
+ "worldsim-units",
+ "worldsim-verify",
+]
+
+[[package]]
 name = "worldsim-solids"
 version = "0.1.0"
 dependencies = [

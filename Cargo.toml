@@ -11,6 +11,7 @@ members = [
     "crates/chemistry",
     "crates/solids",
     "crates/coupling",
+    "crates/radiation",
 ]
 
 [workspace.package]
@@ -68,4 +69,10 @@ opt-level = 3
 # (enthalpy method with real equations of state); optimising the thermo
 # crate in dev/test builds changes no results (no fast-math in Rust).
 [profile.dev.package.worldsim-thermo]
+opt-level = 3
+
+# Radiation tests run angular-quadrature and layer-refinement studies over
+# many columns; optimising this crate in dev/test builds changes no results
+# (no fast-math in Rust).
+[profile.dev.package.worldsim-radiation]
 opt-level = 3

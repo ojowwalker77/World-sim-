@@ -123,6 +123,20 @@ the atmosphere. Checked against exact IAPWS-95/IAPWS-06 equilibria and
 ASHRAE RP-1485 (enhancement factor within 1.5e-4 at 1 atm). Model card
 `docs/models/humid-air.md`.
 
+**Radiation, part 1** (`worldsim-radiation`)
+
+Sunlight and heat radiation in an atmospheric column: Planck emission from the
+CODATA constants (Stefan–Boltzmann and both Wien constants reproduced),
+Rayleigh scattering of air (Bodhaine et al. 1999 Table 3 to its printed
+digits), the Sun's position and time-averaged insolation (2024 equinoxes and
+solstices within the hour, perihelion and aphelion distances), the U.S.
+Standard Atmosphere 1976, a longwave solver with exact angular convergence,
+and a two-stream shortwave solver with the adding method (closed forms match
+direct numerical solution to 10⁻¹⁰). The column driver gives heating rates
+that close the energy budget to rounding, the interface for the atmosphere
+core. Gas absorption from HITRAN comes next. Model card
+`docs/models/radiative-transfer.md`.
+
 Next: **M2b** rigid-body rotation (Euler's equations), and water follow-ups:
 an ice-aware (ρ, u) equilibrium for freezing flow cells.
 
