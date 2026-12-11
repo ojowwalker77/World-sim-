@@ -130,6 +130,7 @@ crates/verify      convergence-order and drift analysis
 crates/mechanics   oscillator and Kepler models with exact solutions
 crates/thermo      equations of state: IAPWS-95 water, ideal gas
 crates/fluids      compressible Euler / Navier–Stokes finite-volume solver
+crates/coupling    operator splitting, interface exchange, phase change
   data/            vendored NIST listing (see data/README.md)
 tools/             reference-data generators (test oracles, not dependencies)
 docs/              engineering rules, model-card template, determinism notes
@@ -170,3 +171,16 @@ stretch, shear and 60° rotation are reproduced exactly; Newton converges
 quadratically; manufactured solutions converge at O(h²) (Q4) and O(h³) (Q9).
 Model cards: `docs/models/fracture.md`, `docs/models/finite-strain.md`.
 
+**M7a Coupling** (`worldsim-coupling`)
+
+| Crate | What it does |
+| --- | --- |
+| `worldsim-coupling` | How the physics modules advance together: operator splitting (Lie, Strang, 4th-order triple jump), conservation ledgers, conjugate heat transfer between bodies (monolithic, staggered and iterated Dirichlet–Neumann with exact energy hand-over), and melting/freezing by an enthalpy method on the real IAPWS-06/IAPWS-95 water equations of state. Model cards: `docs/models/operator-splitting.md`, `docs/models/conjugate-heat-transfer.md`, `docs/models/stefan-melting.md`. |
+
+M7a gate: splitting orders 1, 2 and 4 observed on non-commuting operators;
+ice on quartz bedrock converges at O(h²) to the exact contact solution and
+every coupling scheme conserves energy to 10⁻¹⁴; the staggered interface
+scheme is stable or unstable exactly as Giles's analysis predicts (growth
+factor within 3 %); ice melted from below by a 4 °C plate matches the
+Neumann solution (in mass coordinates, exact despite the 9 % density
+change) to 0.3 % in melt, converging at first order.

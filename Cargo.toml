@@ -10,6 +10,7 @@ members = [
     "crates/fluids",
     "crates/chemistry",
     "crates/solids",
+    "crates/coupling",
 ]
 
 [workspace.package]
@@ -55,4 +56,16 @@ opt-level = 2
 # direct skyline solver; optimising this crate in dev/test builds keeps them
 # short and changes no results (no fast-math in Rust).
 [profile.dev.package.worldsim-solids]
+opt-level = 3
+
+# Coupling tests run long explicit phase-change and splitting refinement
+# studies; optimising this crate in dev/test builds changes no results (no
+# fast-math in Rust).
+[profile.dev.package.worldsim-coupling]
+opt-level = 3
+
+# The coupling tests evaluate IAPWS-06/IAPWS-95 states millions of times
+# (enthalpy method with real equations of state); optimising the thermo
+# crate in dev/test builds changes no results (no fast-math in Rust).
+[profile.dev.package.worldsim-thermo]
 opt-level = 3

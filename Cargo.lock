@@ -239,6 +239,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "worldsim-coupling"
+version = "0.1.0"
+dependencies = [
+ "worldsim-constants",
+ "worldsim-solids",
+ "worldsim-thermo",
+ "worldsim-units",
+ "worldsim-verify",
+]
+
+[[package]]
 name = "worldsim-fluids"
 version = "0.1.0"
 dependencies = [

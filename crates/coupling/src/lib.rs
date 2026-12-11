@@ -1,0 +1,35 @@
+//! Multiphysics coupling: how world-sim's single-physics modules exchange
+//! mass, energy and momentum and advance together in time.
+//!
+//! The pieces, each with a model card under `docs/models/`:
+//!
+//! - [`splitting`]: operator splitting of a coupled evolution
+//!   dy/dt = A(y) + B(y) + … into sub-steps of single-physics solvers
+//!   (Lie–Trotter, order 1; Strang, order 2; Yoshida/Suzuki triple jump,
+//!   order 4). Model card: `operator-splitting.md`.
+//! - [`budget`]: bookkeeping that proves a coupled run conserves a quantity:
+//!   change of total inventory = what crossed the outer boundary.
+//! - [`conduction`]: a 1-D finite-volume heat-conduction participant with
+//!   exact discrete energy accounting at its boundaries.
+//! - [`interface`]: conjugate heat transfer between two bodies through a
+//!   shared interface, monolithic or partitioned (Dirichlet–Neumann,
+//!   staggered or iterated to convergence), with the energy that crosses
+//!   the interface handed over as one number so it is conserved exactly.
+//!   Model card: `conjugate-heat-transfer.md`.
+//! - [`phase_change`]: melting and freezing of a pure substance by a
+//!   conservative enthalpy method in mass (Lagrangian) coordinates, coupled
+//!   to real equations of state (IAPWS-06 ice, IAPWS-95 water). Model card:
+//!   `stefan-melting.md`.
+//! - [`analytic`]: exact solutions used as references (two bodies in
+//!   contact, the two-phase Neumann solution) and the error function.
+//!
+//! Kernels work in coherent SI base units on `f64` (K, W m⁻¹ K⁻¹, kg m⁻³,
+//! J kg⁻¹ K⁻¹, s, m, J m⁻², W m⁻²); typed constructors convert from
+//! `worldsim-units` quantities at the edges.
+
+pub mod analytic;
+pub mod budget;
+pub mod conduction;
+pub mod interface;
+pub mod phase_change;
+pub mod splitting;
