@@ -9,9 +9,9 @@
 use worldsim_coupling::analytic::ContactingBodies;
 use worldsim_coupling::conduction::{ConductionMaterial, Slab};
 use worldsim_coupling::interface::{Body, ConjugatePair, Coupling, OuterBoundary};
-use worldsim_coupling::phase_change::ICE_CONDUCTIVITY_COEFFICIENT;
 use worldsim_solids::materials::alpha_quartz;
 use worldsim_thermo::ice::ice_ih;
+use worldsim_thermo::transport::ice_ih_thermal_conductivity_si;
 use worldsim_units::prelude::*;
 use worldsim_units::si::{
     mass_density::kilogram_per_cubic_meter, molar_mass::kilogram_per_mole, pressure::pascal,
@@ -48,7 +48,7 @@ fn ice(t: f64) -> ConductionMaterial {
     )
     .unwrap();
     ConductionMaterial {
-        conductivity: ICE_CONDUCTIVITY_COEFFICIENT / t,
+        conductivity: ice_ih_thermal_conductivity_si(t),
         density: s.density().get::<kilogram_per_cubic_meter>(),
         specific_heat: s
             .isobaric_heat_capacity()
