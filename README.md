@@ -137,6 +137,12 @@ that close the energy budget to rounding, the interface for the atmosphere
 core. Gas absorption from HITRAN comes next. Model card
 `docs/models/radiative-transfer.md`.
 
+Gas absorption, line by line (`worldsim_radiation::{hitran, lineshape, lbl}`):
+HITRAN line parameters with TIPS-2025 partition sums, a Faddeeva/Voigt
+function within 2·10⁻¹⁴ of 40-digit mpmath (and accurate to the far line
+wings), and cross sections that match the HITRAN reference code HAPI to its
+own Voigt accuracy. Model card `docs/models/gas-absorption.md`.
+
 Next: **M2b** rigid-body rotation (Euler's equations), and water follow-ups:
 an ice-aware (ρ, u) equilibrium for freezing flow cells.
 

@@ -13,14 +13,22 @@
 //! - [`column`]: per-column fluxes and heating rates, the interface used
 //!   by the atmosphere core.
 //! - [`standard_atmosphere`]: the U.S. Standard Atmosphere, 1976.
+//! - [`hitran`]: HITRAN line parameters, isotopologues and TIPS-2025
+//!   partition sums.
+//! - [`lineshape`]: Faddeeva function, Voigt, Doppler and Lorentz profiles.
+//! - [`lbl`]: line-by-line absorption cross sections.
 //! - [`quadrature`]: Gauss–Legendre rules.
 //!
-//! Gas absorption (HITRAN line-by-line and a k-distribution) plugs into
-//! [`column::LongwaveOptics`] and [`column::ShortwaveOptics`].
+//! Gas absorption (line-by-line reference here, a k-distribution next)
+//! plugs into [`column::LongwaveOptics`] and [`column::ShortwaveOptics`].
 //!
-//! Model card: `docs/models/radiative-transfer.md`.
+//! Model cards: `docs/models/radiative-transfer.md`,
+//! `docs/models/gas-absorption.md`.
 
 pub mod column;
+pub mod hitran;
+pub mod lbl;
+pub mod lineshape;
 pub mod longwave;
 pub mod planck;
 pub mod quadrature;

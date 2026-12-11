@@ -283,6 +283,7 @@ dependencies = [
 name = "worldsim-radiation"
 version = "0.1.0"
 dependencies = [
+ "num-complex",
  "worldsim-constants",
  "worldsim-units",
  "worldsim-verify",
