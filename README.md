@@ -64,6 +64,13 @@ isentropic vortex at second order; Becker's exact viscous shock at second
 order; Taylor–Green viscous decay; lid-driven cavity within 0.004 U of Ghia
 et al. (1982); mass, momentum and energy conserved to 10⁻¹³.
 
+Slow flows (`worldsim_fluids::boussinesq`): incompressible Navier–Stokes with
+Boussinesq buoyancy, the model for water and air well below the speed of
+sound. Taylor–Green vortex at second order; Ghia cavity within 0.004 U;
+Rayleigh–Bénard onset at Ra 1708.1 (theory 1707.76); heated-cavity Nusselt
+numbers within 0.2 % of de Vahl Davis (1983). Model card:
+`docs/models/boussinesq-flow.md`.
+
 **M3b Ice and phase changes** (`worldsim-thermo::ice`, `::phase`)
 
 Ice Ih from IAPWS-06 (official check table to the last printed digit), the
@@ -74,6 +81,10 @@ of latent heat; the Gibbs route and R14-08 agree within 0.5 mK. A (p, h)
 equilibrium covers ice, melting, liquid, boiling and steam; a (ρ, u)
 equilibrium gives flow solvers the state from their conserved variables.
 Model cards `docs/models/ice-ih.md`, `docs/models/water-phases.md`.
+
+Next: **M2b** rigid-body rotation (Euler's equations), and water follow-ups:
+transport properties (viscosity, thermal conductivity) and an ice-aware
+(ρ, u) equilibrium for freezing flow cells.
 
 ## Build and test
 
