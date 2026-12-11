@@ -133,3 +133,14 @@ waves converge at O(h²) to the right speeds; insulated conduction conserves
 heat to 10⁻¹³; the forsterite polycrystal average reproduces the published
 aggregate moduli.
 
+**M6b Plasticity** (`worldsim-solids::plasticity`, `fem::plastic`)
+
+Von Mises (J2) with isotropic and kinematic hardening, Drucker–Prager and
+Mohr–Coulomb (associated or not) by implicit return mapping with consistent
+tangents, and an incremental Newton finite-element solver with B̄ elements.
+Gate: J2 simple shear exact; tangents match finite differences; triaxial
+strengths equal the Mohr–Coulomb envelope; the thick cylinder collapses at
+Hill's pressure within 0.1 %; the strip footing converges to Prandtl's limit
+(J2 extrapolates to 0.2 %; Mohr–Coulomb within 5 % on the finest mesh).
+Model card: `docs/models/plasticity.md`.
+

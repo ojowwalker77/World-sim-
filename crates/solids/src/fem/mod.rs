@@ -8,6 +8,7 @@ pub mod dynamics;
 pub mod elasticity;
 pub mod heat;
 pub mod mesh;
+pub mod plastic;
 pub mod shape;
 pub mod skyline;
 
@@ -18,3 +19,4 @@ pub use elasticity::{
 };
 pub use heat::{HeatProblem, ThermalMaterial, Transient};
 pub use mesh::{Mesh, Side};
+pub use plastic::{PlasticError, PlasticProblem, StepReport};

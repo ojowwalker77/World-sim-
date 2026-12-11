@@ -7,6 +7,7 @@
 //!   elastic waves and frictionless contact in 2-D and axisymmetry.
 //! - [`analytic`]: closed-form elasticity solutions used as verification
 //!   references.
+//! - [`plasticity`]: J2, Drucker–Prager and Mohr–Coulomb return mapping.
 //! - [`materials`]: measured properties of minerals and rocks with sources.
 //!
 //! Model card: `docs/models/linear-elasticity.md`.
@@ -15,4 +16,5 @@ pub mod analytic;
 pub mod elastic;
 pub mod fem;
 pub mod materials;
+pub mod plasticity;
 pub mod tensor;
