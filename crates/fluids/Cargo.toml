@@ -10,6 +10,7 @@ license.workspace = true
 worldsim-units.workspace = true
 worldsim-constants.workspace = true
 worldsim-thermo = { path = "../thermo" }
+worldsim-radiation = { path = "../radiation" }
 rayon = "1.10"
 rustfft = "6"
 

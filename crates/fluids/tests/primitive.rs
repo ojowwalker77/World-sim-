@@ -2,7 +2,8 @@
 
 use std::f64::consts::PI;
 use worldsim_fluids::primitive::{
-    saturation_adjustment, ColumnForcing, DryAir, HeldSuarez, Moisture, PrimitiveEquations,
+    saturation_adjustment, ColumnForcing, ColumnState, ColumnTendency, DryAir, HeldSuarez,
+    Moisture, PrimitiveEquations,
 };
 use worldsim_fluids::sphere::Planet;
 use worldsim_thermo::humid_air;
@@ -251,21 +252,9 @@ fn mass_and_energy_are_conserved_by_a_growing_baroclinic_wave() {
 struct UniformRelaxation;
 
 impl ColumnForcing for UniformRelaxation {
-    fn tendencies(
-        &self,
-        _lat: f64,
-        _lon: f64,
-        sigma: &[f64],
-        _ps: f64,
-        _u: &[f64],
-        _v: &[f64],
-        t: &[f64],
-        _du: &mut [f64],
-        _dv: &mut [f64],
-        dt: &mut [f64],
-    ) {
-        for k in 0..sigma.len() {
-            dt[k] -= (t[k] - (200.0 + 80.0 * sigma[k])) / DAY;
+    fn tendencies(&self, col: &ColumnState, out: &mut ColumnTendency) {
+        for k in 0..col.sigma.len() {
+            out.dt[k] -= (col.t[k] - (200.0 + 80.0 * col.sigma[k])) / DAY;
         }
     }
 }
@@ -339,20 +328,29 @@ fn held_suarez_equilibrium_temperature_values() {
     // poles; at 50 hPa it hits the 200 K floor everywhere.
     let hs = HeldSuarez { kappa: R / CP };
     let col = |lat: f64, s: f64| {
-        let (mut du, mut dv, mut dt) = ([0.0], [0.0], [0.0]);
+        let (mut du, mut dv, mut dt, mut dq) = ([0.0], [0.0], [0.0], [0.0]);
         // With T = 0 the tendency is k_T T_eq; with σ = 1, k_T = k_s cos⁴φ + k_a(1 − cos⁴φ).
-        hs.tendencies(
+        let col = ColumnState {
+            time: 0.0,
             lat,
-            0.0,
-            &[s],
-            P0,
-            &[0.0],
-            &[0.0],
-            &[0.0],
-            &mut du,
-            &mut dv,
-            &mut dt,
-        );
+            lon: 0.0,
+            sigma: &[s],
+            sigma_half: &[0.0, 1.0],
+            ps: P0,
+            u: &[0.0],
+            v: &[0.0],
+            t: &[0.0],
+            q: &[0.0],
+            cp: &[CP],
+            gravity: G,
+        };
+        let mut out = ColumnTendency {
+            du: &mut du,
+            dv: &mut dv,
+            dt: &mut dt,
+            dq: &mut dq,
+        };
+        hs.tendencies(&col, &mut out);
         let c4 = lat.cos().powi(4);
         let w = ((s - 0.7) / 0.3_f64).max(0.0);
         let kt = 1.0 / (40.0 * DAY) + (1.0 / (4.0 * DAY) - 1.0 / (40.0 * DAY)) * w * c4;
