@@ -28,6 +28,10 @@
 //! - [`fluid_solid`]: conjugate heat transfer between a Boussinesq fluid
 //!   (`worldsim-fluids`) and a conducting solid wall, with the interface
 //!   heat handed over exactly. Model card: `conjugate-convection.md`.
+//! - [`flame`]: a freely propagating laminar premixed flame, coupling
+//!   detailed kinetics and thermochemistry, mixture-averaged transport and
+//!   low-Mach ideal-gas flow; the burning velocity is its eigenvalue. Model
+//!   card: `premixed-flame.md`.
 //! - [`analytic`]: exact solutions used as references (two bodies in
 //!   contact, the two-phase Neumann solution, the quenched cylinder) and
 //!   the error and Bessel functions.
@@ -40,6 +44,7 @@ pub mod analytic;
 pub mod budget;
 pub mod conduction;
 pub mod conduction2d;
+pub mod flame;
 pub mod fluid_solid;
 pub mod interface;
 pub mod phase_change;
