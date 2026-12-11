@@ -1,0 +1,244 @@
+//! Verification of the hydrostatic primitive-equation dynamical core.
+
+use std::f64::consts::PI;
+use worldsim_fluids::primitive::{DryAir, PrimitiveEquations};
+use worldsim_fluids::sphere::Planet;
+use worldsim_units::prelude::*;
+use worldsim_units::si::{
+    acceleration::meter_per_second_squared, angular_velocity::radian_per_second, length::meter,
+    specific_heat_capacity::joule_per_kilogram_kelvin, time::second,
+};
+use worldsim_verify::observed_orders;
+
+// Constants of the Jablonowski & Williamson (2006) test (their §2):
+const A: f64 = 6.371_229e6;
+const OMEGA: f64 = 7.292_12e-5;
+const G: f64 = 9.806_16;
+const R: f64 = 287.0;
+const CP: f64 = 1004.5;
+const P0: f64 = 1.0e5;
+const DAY: f64 = 86_400.0;
+
+fn model(trunc: usize, k: usize) -> PrimitiveEquations {
+    PrimitiveEquations::new(
+        trunc,
+        Planet::new(
+            Length::new::<meter>(A),
+            AngularVelocity::new::<radian_per_second>(OMEGA),
+            Acceleration::new::<meter_per_second_squared>(G),
+        ),
+        DryAir::new(
+            SpecificHeatCapacity::new::<joule_per_kilogram_kelvin>(R),
+            SpecificHeatCapacity::new::<joule_per_kilogram_kelvin>(CP),
+        ),
+        &PrimitiveEquations::uniform_levels(k),
+    )
+}
+
+fn secs(v: f64) -> Time {
+    Time::new::<second>(v)
+}
+
+#[test]
+fn isothermal_atmosphere_at_rest_over_mountains_stays_at_rest() {
+    // An isothermal atmosphere at rest over topography, p_s = p₀ exp(−Φ_s/RT₀),
+    // is an exact steady state. In σ coordinates the pressure-gradient force
+    // is the difference of two large terms, −∇Φ − RT∇ln p_s; the Simmons &
+    // Burridge discretisation makes them cancel exactly for isothermal
+    // states, so no spurious wind may appear.
+    let t0 = 250.0;
+    let mut m = model(21, 10);
+    let mountain = |lon: f64, lat: f64| {
+        let r2 = ((lon - PI).powi(2) + (lat - PI / 6.0).powi(2)) / (PI / 9.0).powi(2);
+        G * 3000.0 * (-r2).exp()
+    };
+    m.initialize(
+        |lon, lat| {
+            let phis = mountain(lon, lat);
+            [P0 * (-phis / (R * t0)).exp(), phis]
+        },
+        |_, _, _| [0.0, 0.0, t0],
+    );
+    m.advance_to(secs(DAY), secs(600.0));
+    let mut umax: f64 = 0.0;
+    for k in 0..m.levels() {
+        let l = m.level(k);
+        for q in 0..l.u.len() {
+            umax = umax.max(l.u[q].hypot(l.v[q]));
+        }
+    }
+    eprintln!("isothermal rest over mountains, 1 day: max |v| = {umax:.2e} m/s");
+    assert!(umax < 1e-9, "{umax}");
+}
+
+// ---------------------------------------------------------------- JW06
+
+const ETA0: f64 = 0.252;
+const ETA_T: f64 = 0.2;
+const U0: f64 = 35.0;
+const T0: f64 = 288.0;
+const GAMMA: f64 = 0.005;
+const DT_STRAT: f64 = 4.8e5;
+
+fn jw_mean_t(s: f64) -> f64 {
+    let t = T0 * s.powf(R * GAMMA / G);
+    if s < ETA_T {
+        t + DT_STRAT * (ETA_T - s).powi(5)
+    } else {
+        t
+    }
+}
+
+fn jw_mean_phi(s: f64) -> f64 {
+    let p = T0 * G / GAMMA * (1.0 - s.powf(R * GAMMA / G));
+    if s < ETA_T {
+        let e = ETA_T;
+        p - R
+            * DT_STRAT
+            * (((s / e).ln() + 137.0 / 60.0) * e.powi(5) - 5.0 * e.powi(4) * s
+                + 5.0 * e.powi(3) * s * s
+                - 10.0 / 3.0 * e * e * s.powi(3)
+                + 1.25 * e * s.powi(4)
+                - 0.2 * s.powi(5))
+    } else {
+        p
+    }
+}
+
+/// Latitude brackets of the JW06 balanced state.
+fn jw_brackets(lat: f64) -> (f64, f64) {
+    let (sn, cs) = lat.sin_cos();
+    let b1 = -2.0 * sn.powi(6) * (cs * cs + 1.0 / 3.0) + 10.0 / 63.0;
+    let b2 = 1.6 * cs.powi(3) * (sn * sn + 2.0 / 3.0) - PI / 4.0;
+    (b1, b2)
+}
+
+fn jw_u(lat: f64, s: f64) -> f64 {
+    let ev = (s - ETA0) * PI / 2.0;
+    U0 * ev.cos().powf(1.5) * (2.0 * lat).sin().powi(2)
+}
+
+fn jw_phi(lat: f64, s: f64) -> f64 {
+    let ev = (s - ETA0) * PI / 2.0;
+    let c = ev.cos().powf(1.5);
+    let (b1, b2) = jw_brackets(lat);
+    jw_mean_phi(s) + U0 * c * (b1 * U0 * c + b2 * A * OMEGA)
+}
+
+fn jw_t(lat: f64, s: f64) -> f64 {
+    let ev = (s - ETA0) * PI / 2.0;
+    let (b1, b2) = jw_brackets(lat);
+    jw_mean_t(s)
+        + 0.75 * s * PI * U0 / R
+            * ev.sin()
+            * ev.cos().sqrt()
+            * (b1 * 2.0 * U0 * ev.cos().powf(1.5) + b2 * A * OMEGA)
+}
+
+#[test]
+fn jablonowski_williamson_state_is_hydrostatic() {
+    // Independent check of the transcribed JW06 formulas (eqs. 4–9 with
+    // η → σ): T = −(σ/R) ∂Φ/∂σ, by fourth-order central differences.
+    let mut worst: f64 = 0.0;
+    for &lat in &[-1.2, -0.7, 0.0, 0.3, 0.785, 1.3] {
+        for i in 1..100 {
+            let s = i as f64 / 100.0;
+            let h = 1e-4 * s;
+            let d = (-jw_phi(lat, s + 2.0 * h) + 8.0 * jw_phi(lat, s + h)
+                - 8.0 * jw_phi(lat, s - h)
+                + jw_phi(lat, s - 2.0 * h))
+                / (12.0 * h);
+            let t = -s / R * d;
+            worst = worst.max((t - jw_t(lat, s)).abs());
+        }
+    }
+    eprintln!("JW06 hydrostatic consistency: max |ΔT| = {worst:.2e} K");
+    assert!(worst < 1e-6, "{worst}");
+}
+
+/// Baroclinic solid-body rotation u = c(σ) cos φ with c = U₀ sin(πσ):
+/// the gradient-wind balance (1/a)∂Φ/∂φ = −(f + u tan φ/a) u gives
+/// Φ = Φ̄(σ) + (aΩ c + c²/2) cos²φ and the hydrostatic relation
+/// T = −(σ/R)∂Φ/∂σ = T̄(σ) − (σ/R)(aΩ + c) c′ cos²φ. Like Williamson case 2
+/// it is an exact steady state whose horizontal structure is band-limited
+/// (degree 2 in sin φ), so only the vertical discretisation is tested.
+const SB_U0: f64 = 25.0;
+
+fn sb_c(s: f64) -> (f64, f64) {
+    (SB_U0 * (PI * s).sin(), SB_U0 * PI * (PI * s).cos())
+}
+
+fn sb_mean_t(s: f64) -> f64 {
+    T0 * s.powf(R * GAMMA / G)
+}
+
+fn sb_state(lat: f64, s: f64) -> [f64; 3] {
+    let (c, dc) = sb_c(s);
+    let c2 = lat.cos().powi(2);
+    [
+        c * lat.cos(),
+        0.0,
+        sb_mean_t(s) - s / R * (A * OMEGA + c) * dc * c2,
+    ]
+}
+
+fn sb_drift(k: usize) -> f64 {
+    let mut m = model(21, k);
+    // Φ_s = Φ(σ = 1) = 0 because c(1) = 0 and Φ̄(1) = 0.
+    m.initialize(|_, _| [P0, 0.0], |_, lat, s| sb_state(lat, s));
+    let dt = m.stable_time_step(1.0);
+    m.advance_to(secs(DAY), dt);
+    let sig = m.full_levels();
+    let sht = m.transform();
+    let mut err: f64 = 0.0;
+    for (kk, &s) in sig.iter().enumerate() {
+        let l = m.level(kk);
+        for j in 0..sht.nlat() {
+            let lat = sht.sin_latitudes()[j].asin();
+            for i in 0..sht.nlon() {
+                err = err.max((l.u[j * sht.nlon() + i] - sb_state(lat, s)[0]).abs());
+            }
+        }
+    }
+    err
+}
+
+#[test]
+fn balanced_baroclinic_zonal_flow_converges_at_second_order_in_the_vertical() {
+    let ks = [8, 16, 32];
+    let e: Vec<f64> = ks.iter().map(|&k| sb_drift(k)).collect();
+    let orders = observed_orders(&ks.map(|k| 1.0 / k as f64), &e);
+    eprintln!("balanced sheared rotation, 1 day, T21: max |Δu| {e:?} m/s, orders {orders:?}");
+    // Strong shear (c′ up to 80 m/s per unit σ): the error constant is
+    // large, so the absolute bound is loose; the order is the test.
+    assert!(e[2] < 1.0, "{e:?}");
+    assert!(orders.iter().all(|p| (1.7..2.5).contains(p)), "{orders:?}");
+}
+
+#[test]
+fn mass_and_energy_are_conserved_by_a_growing_baroclinic_wave() {
+    // JW06 perturbation (their eq. 10): a Gaussian u' = 1 m/s bump at
+    // (20°E, 40°N), radius a/10, triggers baroclinic instability. The
+    // adiabatic, frictionless equations conserve mass and total energy;
+    // the model holds them to time and truncation error.
+    let mut m = model(21, 10);
+    let (lc, pc) = (PI / 9.0, 2.0 * PI / 9.0);
+    m.initialize(
+        |_, lat| [P0, jw_phi(lat, 1.0)],
+        |lon, lat, s| {
+            let r = A
+                * (pc.sin() * lat.sin() + pc.cos() * lat.cos() * (lon - lc).cos())
+                    .clamp(-1.0, 1.0)
+                    .acos();
+            let up = (-(r / (A / 10.0)).powi(2)).exp();
+            [jw_u(lat, s) + up, 0.0, jw_t(lat, s)]
+        },
+    );
+    let (m0, e0) = m.mass_and_energy();
+    let dt = m.stable_time_step(1.0);
+    m.advance_to(secs(2.0 * DAY), dt);
+    let (m1, e1) = m.mass_and_energy();
+    let (dm, de) = ((m1 - m0) / m0, (e1 - e0) / e0);
+    eprintln!("baroclinic wave, 2 days: mass {dm:.2e}, energy {de:.2e}");
+    assert!(dm.abs() < 1e-8 && de.abs() < 1e-7, "{dm} {de}");
+}

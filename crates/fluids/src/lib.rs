@@ -12,6 +12,7 @@ pub mod eos;
 pub mod flux;
 pub mod grid;
 pub mod poisson;
+pub mod primitive;
 pub mod riemann;
 pub mod solver;
 pub mod sphere;
