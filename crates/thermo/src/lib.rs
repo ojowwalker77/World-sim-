@@ -19,6 +19,9 @@
 //!   and every property from it, Conservative Temperature, freezing against
 //!   ice Ih, and the 75-term density and buoyancy for ocean models
 //!   ([`seawater::roquet`]).
+//! - [`transport`]: viscosity (IAPWS R12-08) and thermal conductivity
+//!   (IAPWS R15-11) of water with critical enhancements, and ice Ih
+//!   conductivity.
 //! - [`ideal_gas`]: the ideal-gas law and Dalton's law with the CODATA 2022
 //!   molar gas constant.
 //!
@@ -36,6 +39,7 @@
 //!
 //! Model cards: `docs/models/iapws95-water.md`, `docs/models/ice-ih.md`,
 //! `docs/models/water-phases.md`, `docs/models/seawater-teos10.md`,
+//! `docs/models/water-transport.md`,
 //! `docs/models/ideal-gas.md`.
 
 pub mod fluid;
@@ -46,6 +50,7 @@ pub mod ideal_gas;
 pub mod phase;
 pub mod seawater;
 mod solve;
+pub mod transport;
 
 pub use fluid::{
     Equilibrium, HelmholtzFluid, Region, Saturation, State, ThermoError, TwoPhase, Validity,
