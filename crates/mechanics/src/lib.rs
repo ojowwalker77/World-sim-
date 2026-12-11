@@ -5,9 +5,11 @@
 //! checked against the exact answer. Model cards: `docs/models/`.
 
 pub mod kepler;
+pub mod nbody;
 pub mod oscillator;
 
 pub use kepler::KeplerTwoBody;
+pub use nbody::{Body, NBody};
 pub use oscillator::HarmonicOscillator;
 
 /// 3-vector helpers on `[f64; 3]` (SI components).

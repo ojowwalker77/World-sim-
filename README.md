@@ -31,8 +31,17 @@ angular momentum conserved to 10⁻¹¹ over 1000 orbits; Verlet is
 time-reversible; adaptive DOPRI converges with tolerance; runs are bitwise
 deterministic.
 
-Next: **M2** classical mechanics and gravity (N-body, rigid bodies), validated
-against JPL Horizons.
+**M2a N-body gravity** (`worldsim-mechanics::nbody`)
+
+Newtonian gravity for any number of point masses, with an optional general
+relativity (1PN) term from the Sun. Validated against NASA JPL's DE441
+ephemeris over one year from 2026-01-01: with relativity and Earth and Moon
+modelled separately, every planet lands within 0.7 km of JPL's position
+(Earth 0.32 km); the Moon within 13.6 km (Earth's oblateness and tides are not
+modelled yet). Without relativity, Mercury is off by 49 km, as theory predicts.
+Model card: `docs/models/nbody-gravity.md`.
+
+Next: **M2b** rigid-body rotation (Euler's equations), then **M3** thermodynamics.
 
 ## Build and test
 

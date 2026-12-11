@@ -59,6 +59,8 @@ pub mod derived {
 
     /// Power per area per temperature⁴, W m⁻² K⁻⁴ (Stefan–Boltzmann constant).
     pub type StefanBoltzmannCoefficient = Q<Z0, P1, N3, Z0, N4, Z0, Z0>;
+    /// Gravitational parameter GM, m³ s⁻² (known far more precisely than G or M).
+    pub type GravitationalParameter = Q<P3, Z0, N2, Z0, Z0, Z0, Z0>;
     /// m³ kg⁻¹ s⁻² (Newtonian constant of gravitation).
     pub type GravitationalCoefficient = Q<P3, N1, N2, Z0, Z0, Z0, Z0>;
     /// Electric charge per amount of substance, C mol⁻¹ (Faraday constant).
