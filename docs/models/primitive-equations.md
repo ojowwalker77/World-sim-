@@ -39,6 +39,19 @@ Gas constants and planet parameters are inputs.
   η → σ and p_s = p₀.
 - Equations: Holton & Hakim, *An Introduction to Dynamic Meteorology*,
   5th ed., Academic Press (2013); Durran (2010).
+- Benchmark forcing: Held & Suarez, *Bull. Amer. Meteor. Soc.* 75,
+  1825–1830 (1994): Rayleigh friction k_f = 1 day⁻¹ below σ_b = 0.7,
+  Newtonian cooling to T_eq with k_a = 1/40 day⁻¹, k_s = 1/4 day⁻¹,
+  ΔT_y = 60 K, Δθ_z = 10 K, T_eq ≥ 200 K.
+
+## Column physics hook
+`ColumnForcing` is the interface for physics that acts column by column
+(radiation, Held–Suarez, later moisture and the boundary layer). Given a
+column's latitude, longitude, σ levels, p_s, u, v and T it returns du/dt,
+dv/dt and dT/dt on the same levels; the core adds them to the momentum
+and thermodynamic equations at every RK4 stage. `forcing_power()` returns
+∫Σ(c_p Ṫ + u u̇ + v v̇)Δσ p_s dA/g, the rate at which the forcing changes
+total energy, so a coupled run can close its energy budget.
 
 ## Parameters
 None tuned. Test values (JW06): a = 6.371229 × 10⁶ m, Ω = 7.29212 × 10⁻⁵ s⁻¹,
@@ -46,7 +59,7 @@ g = 9.80616 m s⁻², R = 287.0, c_p = 1004.5 J kg⁻¹ K⁻¹, p₀ = 10⁵ Pa.
 
 ## Validity range
 Hydrostatic (horizontal scales ≫ vertical), shallow atmosphere, dry,
-adiabatic and frictionless. Non-hydrostatic motion (convection at km
+adiabatic and frictionless unless a `ColumnForcing` is attached. Non-hydrostatic motion (convection at km
 scale) and the deep-atmosphere terms are excluded.
 
 ## Conserved quantities
@@ -67,6 +80,9 @@ the wind. Levels are processed in parallel.
 | JW06 balanced state (formulas as transcribed) | hydrostatic: T = −(σ/R)∂Φ/∂σ | 10⁻⁶ K | pass (1.8 × 10⁻⁹) |
 | Balanced baroclinic solid-body rotation u = U₀ sin(πσ) cos φ, T21, L8/16/32, 1 day | exact steady state, band-limited horizontally | vertical order 1.7–2.5 | pass (1.81, 1.98) |
 | JW06 baroclinic wave (perturbed), T21 L10, 2 days | mass and total energy invariants | 10⁻⁸, 10⁻⁷ | pass (1.1 × 10⁻¹⁰, 2.1 × 10⁻¹⁰) |
+| Uniform Newtonian relaxation through the hook, T10 L6, 2 days, Δt 3600/1800 s | exact T(t) = T_e + (T₀ − T_e)e^{−kt} at rest | 10⁻³ K, Δt order 3.7–4.4 | pass (4 × 10⁻⁸ K, order 4.03) |
+| Held–Suarez forcing on the JW06 state, T21 L10, 1 day | ΔE = ∫ forcing_power dt (trapezoid) | relative residual 10⁻⁴ | pass (1.8 × 10⁻⁷) |
+| Held–Suarez T_eq | paper values: 315 K equator surface, 255 K pole surface, 200 K floor aloft | 10⁻⁶ K | pass |
 
 The JW06 balanced state itself is not band-limited (cos³φ), so at T21–T42
 its 1-day drift (0.15 and 0.04 m s⁻¹) is horizontal truncation error;
@@ -74,8 +90,8 @@ comparing the day-9 baroclinic wave with JW06's T85–T340 reference runs
 needs higher resolution than CI allows and is left as an offline check.
 
 ## Known limitations
-- Dry and adiabatic: no moisture, radiation, surface fluxes or
-  sub-grid physics yet (next blocks).
+- Dry: no moisture yet. Radiation and surface fluxes plug in through
+  `ColumnForcing`; Held–Suarez is the only forcing provided so far.
 - Pure σ levels (no hybrid σ–p); explicit RK4, so Δt is limited by the
   Lamb wave (~200 s at T42); a semi-implicit scheme is the usual remedy.
 - No horizontal diffusion: long turbulent runs need a scale-selective
