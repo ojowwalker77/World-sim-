@@ -78,6 +78,12 @@ simulation: Smagorinsky–Lilly with C_s from the Kolmogorov constant
 tracer and in-situ TEOS-10 density (internal waves at depth follow the
 TEOS-10 buoyancy frequency at second order).
 
+Planet scale (`worldsim_fluids::sphere`): shallow water on the rotating
+sphere by the spectral transform method. Williamson et al. (1992) case 2 held
+to 10⁻¹⁴ even for flow across the poles; the Rossby–Haurwitz wave is exact for
+the barotropic vorticity equation (fourth order in Δt). Model card:
+`docs/models/shallow-water-sphere.md`.
+
 **M3b Ice and phase changes** (`worldsim-thermo::ice`, `::phase`)
 
 Ice Ih from IAPWS-06 (official check table to the last printed digit), the
