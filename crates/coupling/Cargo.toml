@@ -10,10 +10,10 @@ license.workspace = true
 worldsim-units.workspace = true
 worldsim-constants.workspace = true
 worldsim-thermo = { path = "../thermo" }
+worldsim-solids = { path = "../solids" }
 
 [dev-dependencies]
 worldsim-verify.workspace = true
-worldsim-solids = { path = "../solids" }
 
 [lints]
 workspace = true
