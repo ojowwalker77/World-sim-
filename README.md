@@ -110,6 +110,11 @@ ocean casts (worst error 0.9 % of the allowance), reproduces the IAPWS-08
 and SR7-09 tables to every printed digit, and agrees with IAPWS-95 at zero
 salinity to 6e-8 in density. Model card `docs/models/seawater-teos10.md`.
 
+Water transport (`worldsim-thermo::transport`): viscosity (IAPWS R12-08)
+and thermal conductivity (IAPWS R15-11) with their critical enhancements,
+reproducing every check value of both releases, and ice Ih conductivity.
+Model card `docs/models/water-transport.md`.
+
 Next: **M2b** rigid-body rotation (Euler's equations), and water follow-ups:
 transport properties (viscosity, thermal conductivity) and an ice-aware
 (ρ, u) equilibrium for freezing flow cells.
