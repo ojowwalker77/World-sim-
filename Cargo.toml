@@ -1,0 +1,26 @@
+[workspace]
+resolver = "2"
+members = ["crates/units", "crates/constants"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/ojowwalker77/World-sim-"
+
+[workspace.dependencies]
+uom = { version = "0.38", default-features = false, features = ["autoconvert", "f64", "si", "std"] }
+worldsim-units = { path = "crates/units" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+float_cmp = "allow"
+
+[profile.release]
+# No fast-math style reordering exists in Rust by default; keep it that way.
+# Determinism notes live in docs/determinism.md.
+debug = 1
