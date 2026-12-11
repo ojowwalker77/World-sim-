@@ -10,6 +10,10 @@
 //!   detailed balance.
 //! - [`equilibrium`]: Gibbs-energy minimisation at fixed (T, p) or (H, p),
 //!   by the NASA CEA method.
+//! - [`transport`]: mixture-averaged viscosity, thermal conductivity and
+//!   diffusion coefficients from Chapman–Enskog kinetic theory, with the
+//!   Stockmayer collision integrals of [`collision`] and the vendored
+//!   GRI-Mech 3.0 transport data.
 //! - [`reactor`]: adiabatic homogeneous reactors at constant pressure or
 //!   volume, integrated with the stiff Rosenbrock method RODAS; ignition
 //!   delays.
@@ -35,6 +39,7 @@
 //! ```
 
 pub mod chemkin;
+pub mod collision;
 pub mod elements;
 pub mod equilibrium;
 pub mod ideal_gas;
@@ -42,6 +47,7 @@ pub mod kinetics;
 pub mod mechanism;
 pub mod reactor;
 pub mod thermo;
+pub mod transport;
 
 pub use ideal_gas::GasState;
 pub use mechanism::Mechanism;
@@ -102,5 +108,18 @@ pub const MODELS: &[ModelInfo] = &[
             "mass",
             "enthalpy (constant p) or internal energy (constant V)",
         ],
+    },
+    ModelInfo {
+        name: "Mixture-averaged gas transport (Chapman-Enskog)",
+        card: "docs/models/gas-transport.md",
+        sources: &[
+            "Hirschfelder, Curtiss & Bird, Molecular Theory of Gases and Liquids (1954)",
+            "Monchick & Mason, J. Chem. Phys. 35 (1961) 1676 [collision integrals]",
+            "Kee et al., CHEMKIN TRANSPORT manual TRA-036-1 (2000)",
+            "GRI-Mech 3.0 transport.dat (Smith et al., 1999)",
+        ],
+        validity: "Dilute ideal gas (p up to ~10 atm), 300-3000 K; species \
+                   with GRI-Mech 3.0 Lennard-Jones/Stockmayer parameters",
+        invariants: &["symmetry D_jk = D_kj", "positivity of all coefficients"],
     },
 ];

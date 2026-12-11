@@ -23,3 +23,20 @@
 GRI-Mech 3.0 was optimised for natural-gas (methane) combustion and NO
 formation, 1000–2500 K, 10 Torr–10 atm, equivalence ratios 0.1–5 (premixed).
 See `docs/models/gas-kinetics.md` for what that means for other fuels.
+
+## transport30.dat
+
+- **What:** GRI-Mech 3.0 transport data: per species the geometry index,
+  Lennard-Jones well depth ε/k_B (K) and diameter σ (Å), dipole moment
+  (debye), polarizability (Å³) and rotational relaxation number at 298 K,
+  CHEMKIN TRANSPORT format (110 species).
+- **Source:** <http://combustion.berkeley.edu/gri-mech/version30/files30/transport.dat>,
+  retrieved 2026-12-11 in a browser (the cloud build environment cannot
+  reach the host). The vendored file was rebuilt from the page text and
+  checked byte for byte against the served file: same length (8 118 bytes)
+  and FNV-1a-32 hash `20cf79f5`, computed in the browser on the bytes
+  served by Berkeley.
+- **Reference:** as above (GRI-Mech 3.0).
+- **Modification:** none.
+- **SHA-256:** `e2ef4437568311ad0ba6c2311a564966c9accb2b43ea3157b764c1e8febc5825`,
+  pinned in `tests/data_integrity.rs`.
