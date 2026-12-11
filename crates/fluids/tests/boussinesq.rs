@@ -2,6 +2,7 @@
 
 use std::f64::consts::PI;
 use worldsim_fluids::boussinesq::{Boussinesq, BoussinesqFluid, Side, Thermal};
+use worldsim_units::derived::RossbyParameter;
 use worldsim_units::prelude::*;
 use worldsim_units::si::{
     acceleration::meter_per_second_squared, angular_velocity::radian_per_second,
@@ -626,6 +627,116 @@ fn rotation_does_no_work() {
     let (a, b) = (run(0.2), run(0.1));
     eprintln!(
         "rotating KE loss: {a:.3e} (CFL 0.2), {b:.3e} (CFL 0.1), ratio {:.2}",
+        a / b
+    );
+    assert!(a > 0.0 && a / b > 6.5, "{a} {b}");
+}
+
+// ------------------------------------------------------------------ β-plane
+
+fn rossby_beta(v: f64) -> RossbyParameter {
+    Frequency::new::<worldsim_units::si::frequency::hertz>(v) / m(1.0)
+}
+
+/// Horizontal x–y channel: periodic in x, free-slip walls in y, one
+/// periodic cell in z.
+fn channel(nx: usize, ny: usize, lx: f64, ly: f64) -> Boussinesq {
+    let slip = Side::FreeSlip {
+        thermal: Thermal::Adiabatic,
+    };
+    Boussinesq::new(
+        [nx, ny, 1],
+        [m(lx), m(ly), m(1.0)],
+        [[Side::Periodic; 2], [slip; 2], [Side::Periodic; 2]],
+        fluid(0.0, 0.0, 0.0, 0.0),
+    )
+}
+
+fn rossby_error(ny: usize) -> f64 {
+    // A single Rossby wave ψ = A sin(ly) cos(kx − ωt) with
+    // ω = −βk/(k² + l²) is an exact solution of the full nonlinear
+    // barotropic vorticity equation on a β-plane, because its vorticity
+    // ζ = ∇²ψ = −(k² + l²)ψ is a function of ψ, so the advection J(ψ, ζ)
+    // vanishes (Rossby et al., J. Mar. Res. 2, 38–55 (1939); Pedlosky,
+    // *Geophysical Fluid Dynamics*, 2nd ed., Springer (1987), §3.18;
+    // Vallis (2017) §6.4). In a channel 0 < y < π with l = 1, v = ψ_x and
+    // ∂u/∂y = −ψ_yy vanish on the walls, so it also satisfies the
+    // free-slip conditions. The amplitude is not small: the flow speed (0.5)
+    // equals the phase speed |ω|/k, so the nonlinear terms are order one; a constant f₀ is added, whose Coriolis
+    // force on the divergence-free flow is balanced by pressure.
+    let (a, k, l, beta, f0) = (0.5, 1.0, 1.0, 1.0, 1.0);
+    let omega = -beta * k / (k * k + l * l);
+    let (lx, ly) = (2.0 * PI, PI);
+    let nx = 2 * ny;
+    let exact = |x: [f64; 3], t: f64| {
+        let ph = k * x[0] - omega * t;
+        [
+            -a * l * (l * x[1]).cos() * ph.cos(),
+            -a * k * (l * x[1]).sin() * ph.sin(),
+            0.0,
+        ]
+    };
+    let mut s = channel(nx, ny, lx, ly)
+        .with_rotation([rate(0.0), rate(0.0), rate(0.5 * f0)])
+        .with_beta_plane(rossby_beta(beta), m(0.0))
+        .with_cfl(0.3);
+    s.initialize(|x| exact(x, 0.0), |_| T0);
+    // Half a period: the wave has travelled half a wavelength westward.
+    let t = PI / omega.abs();
+    s.advance_to(secs(t));
+    let h = lx / nx as f64;
+    let mut err: f64 = 0.0;
+    for j in 1..=ny {
+        for i in 1..=nx {
+            let centre = [(i as f64 - 0.5) * h, (j as f64 - 0.5) * h, 0.5];
+            for comp in 0..2 {
+                let mut x = centre;
+                x[comp] += 0.5 * h;
+                let e = exact(x, t)[comp];
+                err = err.max((s.velocity(comp, [i, j, 1]) - e).abs());
+            }
+        }
+    }
+    err
+}
+
+#[test]
+fn rossby_wave_on_a_beta_plane_converges_at_second_order() {
+    let ns = [16, 32, 64];
+    let e = parallel(ns.to_vec(), rossby_error);
+    let hs: Vec<f64> = ns.iter().map(|&n| 1.0 / n as f64).collect();
+    let orders = observed_orders(&hs, &e);
+    eprintln!("Rossby wave: max error {e:?}, orders {orders:?}");
+    assert!(e[2] < 1e-2, "{e:?}");
+    assert!(orders.iter().all(|p| (1.85..2.3).contains(p)), "{orders:?}");
+}
+
+#[test]
+fn beta_plane_coriolis_does_no_work() {
+    // As `rotation_does_no_work`, with f varying in y: the discrete β-plane
+    // Coriolis force is still energy-neutral, so the inviscid kinetic
+    // energy loss is SSP-RK3's alone and falls like Δt³.
+    let run = |cfl: f64| {
+        let slip = Side::FreeSlip {
+            thermal: Thermal::Adiabatic,
+        };
+        let mut s = Boussinesq::new(
+            [12, 12, 12],
+            [m(2.0 * PI); 3],
+            [[Side::Periodic; 2], [slip; 2], [Side::Periodic; 2]],
+            fluid(0.0, 0.0, 0.0, 0.0),
+        )
+        .with_rotation([rate(0.0), rate(0.4), rate(1.0)])
+        .with_beta_plane(rossby_beta(0.8), m(PI))
+        .with_cfl(cfl);
+        s.initialize(wavy3, |_| T0);
+        let e0 = s.kinetic_energy();
+        s.advance_to(secs(1.0));
+        (e0 - s.kinetic_energy()) / e0
+    };
+    let (a, b) = (run(0.2), run(0.1));
+    eprintln!(
+        "β-plane KE loss: {a:.3e} (CFL 0.2), {b:.3e} (CFL 0.1), ratio {:.2}",
         a / b
     );
     assert!(a > 0.0 && a / b > 6.5, "{a} {b}");
