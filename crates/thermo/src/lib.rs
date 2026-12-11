@@ -15,6 +15,10 @@
 //!   (T, p), and the (p, h) equilibrium across ice, liquid and vapour. The
 //!   fluid-only (ρ, u) equilibrium for flow solvers is
 //!   [`HelmholtzFluid::equilibrium_rho_u`].
+//! - [`seawater`]: TEOS-10 seawater: the IAPWS-08/IAPWS-09 Gibbs function
+//!   and every property from it, Conservative Temperature, freezing against
+//!   ice Ih, and the 75-term density and buoyancy for ocean models
+//!   ([`seawater::roquet`]).
 //! - [`ideal_gas`]: the ideal-gas law and Dalton's law with the CODATA 2022
 //!   molar gas constant.
 //!
@@ -31,7 +35,8 @@
 //! ```
 //!
 //! Model cards: `docs/models/iapws95-water.md`, `docs/models/ice-ih.md`,
-//! `docs/models/water-phases.md`, `docs/models/ideal-gas.md`.
+//! `docs/models/water-phases.md`, `docs/models/seawater-teos10.md`,
+//! `docs/models/ideal-gas.md`.
 
 pub mod fluid;
 pub mod helmholtz;
@@ -39,6 +44,7 @@ pub mod iapws95;
 pub mod ice;
 pub mod ideal_gas;
 pub mod phase;
+pub mod seawater;
 mod solve;
 
 pub use fluid::{

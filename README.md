@@ -84,6 +84,18 @@ equilibrium covers ice, melting, liquid, boiling and steam; a (ρ, u)
 equilibrium gives flow solvers the state from their conserved variables.
 Model cards `docs/models/ice-ih.md`, `docs/models/water-phases.md`.
 
+**M3c Seawater (TEOS-10)** (`worldsim-thermo::seawater`)
+
+The international seawater standard: the IAPWS-08 Gibbs function with the
+IAPWS-09 pure-water part, every property from it (density, heat capacity,
+sound speed, expansion and contraction coefficients, chemical potentials),
+Conservative Temperature, the freezing point of seawater against ice Ih,
+and the 75-term density of Roquet et al. (2015) with buoyancy for ocean
+models. Passes the official GSW check values for all 19 functions on three
+ocean casts (worst error 0.9 % of the allowance), reproduces the IAPWS-08
+and SR7-09 tables to every printed digit, and agrees with IAPWS-95 at zero
+salinity to 6e-8 in density. Model card `docs/models/seawater-teos10.md`.
+
 Next: **M2b** rigid-body rotation (Euler's equations), and water follow-ups:
 transport properties (viscosity, thermal conductivity) and an ice-aware
 (ρ, u) equilibrium for freezing flow cells.
