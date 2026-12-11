@@ -7,10 +7,12 @@
 pub mod kepler;
 pub mod nbody;
 pub mod oscillator;
+pub mod rigid;
 
 pub use kepler::KeplerTwoBody;
 pub use nbody::{Body, NBody};
 pub use oscillator::HarmonicOscillator;
+pub use rigid::{RigidBody, RigidState};
 
 /// 3-vector helpers on `[f64; 3]` (SI components).
 pub(crate) mod vec3 {
