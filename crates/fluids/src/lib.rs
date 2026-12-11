@@ -14,6 +14,7 @@ pub mod grid;
 pub mod poisson;
 pub mod riemann;
 pub mod solver;
+pub mod sphere;
 pub mod transport;
 
 pub use boussinesq::{
