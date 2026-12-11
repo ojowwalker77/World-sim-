@@ -82,7 +82,10 @@ Planet scale (`worldsim_fluids::sphere`): shallow water on the rotating
 sphere by the spectral transform method. Williamson et al. (1992) case 2 held
 to 10⁻¹⁴ even for flow across the poles; the Rossby–Haurwitz wave is exact for
 the barotropic vorticity equation (fourth order in Δt). Model card:
-`docs/models/shallow-water-sphere.md`.
+`docs/models/shallow-water-sphere.md`. Global 3-D dry atmosphere: hydrostatic
+primitive equations in σ coordinates (spectral, Simmons–Burridge vertical):
+rest over mountains exact, balanced baroclinic flow at second order in the
+vertical, mass and energy conserved to 10⁻¹⁰ (`docs/models/primitive-equations.md`).
 
 **M3b Ice and phase changes** (`worldsim-thermo::ice`, `::phase`)
 
