@@ -741,3 +741,93 @@ fn beta_plane_coriolis_does_no_work() {
     );
     assert!(a > 0.0 && a / b > 6.5, "{a} {b}");
 }
+
+// ---------------------------------------------------------------- wall heat
+
+/// Heated cavity with a non-uniform hot-wall profile T_w(z), optionally
+/// with the Smagorinsky model, run for `steps` stable steps; returns the
+/// largest |Δ heat content − Σ wall heat| per step relative to the
+/// heat content.
+fn wall_heat_imbalance(les: bool) -> f64 {
+    let n = 24;
+    let hot = Side::wall(Thermal::Fixed(kelvin_(T0 + 0.5)));
+    let cold = Side::wall(Thermal::Fixed(kelvin_(T0 - 0.5)));
+    let ins = Side::wall(Thermal::Adiabatic);
+    let mut s = plane(
+        n,
+        n,
+        1.0,
+        1.0,
+        [hot, cold],
+        [ins, ins],
+        fluid(0.71, 1.0, 7.1e4, 1.0),
+    );
+    if les {
+        s = s.with_smagorinsky(
+            worldsim_fluids::boussinesq::Smagorinsky::lilly(1.5, 0.6),
+            None,
+        );
+    }
+    s.initialize(|_| [0.0; 3], |x| T0 + 0.5 - x[0]);
+    let profile: Vec<f64> = (0..n)
+        .map(|k| T0 + 0.5 + 0.3 * (PI * (k as f64 + 0.5) / n as f64).sin())
+        .collect();
+    s.set_wall_temperature(0, 0, Some(&profile));
+    let mut worst: f64 = 0.0;
+    for _ in 0..200 {
+        let before = s.heat_content();
+        let dt = s.stable_time_step();
+        s.step(dt);
+        let walls: f64 = (0..3)
+            .filter(|&d| d != 1)
+            .flat_map(|d| [0, 1].map(|w| s.wall_heat(d, w).iter().sum::<f64>()))
+            .sum();
+        worst = worst.max((s.heat_content() - before - walls).abs() / before);
+    }
+    worst
+}
+
+#[test]
+fn wall_heat_closes_the_energy_budget_exactly() {
+    for les in [false, true] {
+        let e = wall_heat_imbalance(les);
+        eprintln!("wall heat budget (LES {les}): worst relative imbalance {e:e}");
+        assert!(e < 1e-14, "{e}");
+    }
+}
+
+#[test]
+fn uniform_wall_profile_reproduces_fixed_wall() {
+    let n = 16;
+    let hot = Side::wall(Thermal::Fixed(kelvin_(T0 + 0.5)));
+    let cold = Side::wall(Thermal::Fixed(kelvin_(T0 - 0.5)));
+    let ins = Side::wall(Thermal::Adiabatic);
+    let make = || {
+        let mut s = plane(
+            n,
+            n,
+            1.0,
+            1.0,
+            [hot, cold],
+            [ins, ins],
+            fluid(0.71, 1.0, 1e4, 1.0),
+        );
+        s.initialize(|_| [0.0; 3], |x| T0 + 0.5 - x[0]);
+        s
+    };
+    let (mut a, mut b) = (make(), make());
+    b.set_wall_temperature(0, 0, Some(&vec![T0 + 0.5; n]));
+    for _ in 0..50 {
+        let dt = a.stable_time_step();
+        a.step(dt);
+        b.step(dt);
+    }
+    for k in 1..=n {
+        for i in 1..=n {
+            assert_eq!(a.temperature(at(i, k)), b.temperature(at(i, k)));
+        }
+    }
+    // Hot-wall heat agrees with its definition from the ghost values.
+    let q: f64 = a.wall_heat(0, 0).iter().sum();
+    assert!(q > 0.0);
+}

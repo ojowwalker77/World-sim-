@@ -82,7 +82,10 @@ Planet scale (`worldsim_fluids::sphere`): shallow water on the rotating
 sphere by the spectral transform method. Williamson et al. (1992) case 2 held
 to 10⁻¹⁴ even for flow across the poles; the Rossby–Haurwitz wave is exact for
 the barotropic vorticity equation (fourth order in Δt). Model card:
-`docs/models/shallow-water-sphere.md`.
+`docs/models/shallow-water-sphere.md`. Global 3-D dry atmosphere: hydrostatic
+primitive equations in σ coordinates (spectral, Simmons–Burridge vertical):
+rest over mountains exact, balanced baroclinic flow at second order in the
+vertical, mass and energy conserved to 10⁻¹⁰ (`docs/models/primitive-equations.md`).
 
 **M3b Ice and phase changes** (`worldsim-thermo::ice`, `::phase`)
 
@@ -106,6 +109,11 @@ models. Passes the official GSW check values for all 19 functions on three
 ocean casts (worst error 0.9 % of the allowance), reproduces the IAPWS-08
 and SR7-09 tables to every printed digit, and agrees with IAPWS-95 at zero
 salinity to 6e-8 in density. Model card `docs/models/seawater-teos10.md`.
+
+Water transport (`worldsim-thermo::transport`): viscosity (IAPWS R12-08)
+and thermal conductivity (IAPWS R15-11) with their critical enhancements,
+reproducing every check value of both releases, and ice Ih conductivity.
+Model card `docs/models/water-transport.md`.
 
 **Radiation, part 1** (`worldsim-radiation`)
 
@@ -217,3 +225,14 @@ inertia terms checked to be negligible. Gate: a fused-silica rod quenched
 from 200 °C converges at O(h²) to the Timoshenko–Goodier/Bessel-series
 stresses (1e-5 of αEΔT/(1−ν) on the finest grid). Model card:
 `docs/models/thermal-shock.md`.
+
+**M7c Fluid–solid heat exchange** (`worldsim-coupling::fluid_solid`)
+
+A Boussinesq fluid coupled to a conducting solid wall through their shared
+surface, with the interface heat handed over exactly (the fluid now reports
+per-face wall heat from its own Runge–Kutta fluxes and accepts a per-face
+wall temperature). Gate: the Kaminski & Prakash air cavity with a thick
+conducting wall, Ra 7.1×10²–7.1×10⁴ and wall/fluid conductivity 1–10,
+matches the published mean Nusselt numbers within 0.3 % after grid
+extrapolation, converging at second order; energy conserved to 1e-14.
+Model card: `docs/models/conjugate-convection.md`.
