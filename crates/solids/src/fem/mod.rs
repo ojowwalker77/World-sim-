@@ -6,6 +6,7 @@ pub mod contact;
 pub mod dofs;
 pub mod dynamics;
 pub mod elasticity;
+pub mod fracture;
 pub mod heat;
 pub mod mesh;
 pub mod plastic;
