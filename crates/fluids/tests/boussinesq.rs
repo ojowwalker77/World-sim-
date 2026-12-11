@@ -1,10 +1,10 @@
 //! Verification of the incompressible Boussinesq solver.
 
 use std::f64::consts::PI;
-use worldsim_fluids::boussinesq::{Boussinesq2d, BoussinesqFluid, Side, Thermal};
+use worldsim_fluids::boussinesq::{Boussinesq, BoussinesqFluid, Side, Thermal};
 use worldsim_units::prelude::*;
 use worldsim_units::si::{
-    acceleration::meter_per_second_squared,
+    acceleration::meter_per_second_squared, angular_velocity::radian_per_second,
     diffusion_coefficient::square_meter_per_second as d_m2s,
     kinematic_viscosity::square_meter_per_second as k_m2s, length::meter,
     temperature_coefficient::per_kelvin, thermodynamic_temperature::kelvin, time::second,
@@ -32,8 +32,31 @@ fn secs(v: f64) -> Time {
     Time::new::<second>(v)
 }
 
-fn periodic() -> [[Side; 2]; 2] {
-    [[Side::Periodic; 2]; 2]
+fn periodic() -> [[Side; 2]; 3] {
+    [[Side::Periodic; 2]; 3]
+}
+
+/// Vertical x–z plane: y is a single periodic cell.
+fn plane(
+    nx: usize,
+    nz: usize,
+    lx: f64,
+    lz: f64,
+    xs: [Side; 2],
+    zs: [Side; 2],
+    f: BoussinesqFluid,
+) -> Boussinesq {
+    Boussinesq::new(
+        [nx, 1, nz],
+        [m(lx), m(1.0), m(lz)],
+        [xs, [Side::Periodic; 2], zs],
+        f,
+    )
+}
+
+/// Value at x–z plane cell (i, k).
+fn at(i: usize, k: usize) -> [usize; 3] {
+    [i, 1, k]
 }
 
 fn kelvin_(v: f64) -> ThermodynamicTemperature {
@@ -42,33 +65,35 @@ fn kelvin_(v: f64) -> ThermodynamicTemperature {
 
 // ---------------------------------------------------------------- kinematics
 
-/// A smooth, non-symmetric periodic test field.
-fn wavy(x: f64, z: f64) -> [f64; 3] {
+/// A smooth, non-symmetric periodic test velocity field (not divergence
+/// free; the projection makes it so).
+fn wavy3(x: [f64; 3]) -> [f64; 3] {
+    let [a, b, c] = x;
     [
-        (x + 0.3).sin() * (2.0 * z).cos() + 0.4 * (z - 0.1).cos(),
-        0.7 * (x - 0.2).cos() * (z + 0.5).sin() - 0.2,
-        T0 + (x + z).sin() + 0.5 * (2.0 * x).cos(),
+        (a + 0.3).sin() * (2.0 * c).cos() + 0.4 * (b - 0.1).cos(),
+        0.6 * (c + 0.2).sin() * (a - 0.4).cos() + 0.1,
+        0.7 * (a - 0.2).cos() * (b + 0.5).sin() - 0.2,
     ]
 }
 
 #[test]
 fn projection_makes_velocity_discretely_divergence_free() {
+    let wall = Side::wall(Thermal::Adiabatic);
+    let slip = Side::FreeSlip {
+        thermal: Thermal::Adiabatic,
+    };
     for sides in [
         periodic(),
-        [[Side::Periodic; 2], [Side::wall(Thermal::Adiabatic); 2]],
-        [[Side::wall(Thermal::Adiabatic); 2]; 2],
+        [[Side::Periodic; 2], [Side::Periodic; 2], [wall; 2]],
+        [[wall; 2], [slip; 2], [wall, slip]],
     ] {
-        let mut s = Boussinesq2d::new(
-            [24, 18],
-            [m(2.0 * PI), m(2.0 * PI)],
+        let mut s = Boussinesq::new(
+            [12, 10, 9],
+            [m(2.0 * PI); 3],
             sides,
             fluid(0.0, 0.0, 0.0, 0.0),
         );
-        s.initialize(
-            |x, z| wavy(x, z)[0],
-            |x, z| wavy(x, z)[1],
-            |x, z| wavy(x, z)[2],
-        );
+        s.initialize(wavy3, |x| T0 + (x[0] + x[2]).sin() + 0.5 * x[1].cos());
         // Velocities are O(1) and Δx = O(0.3): rounding-level divergence.
         let d = s.max_divergence();
         assert!(d < 1e-12, "{sides:?}: {d}");
@@ -83,23 +108,19 @@ fn inviscid_periodic_flow_conserves_momentum_heat_and_energy() {
     // by (ωΔt)⁴/24 per step, so the energy error over a fixed time falls
     // like Δt³.
     let run = |cfl: f64| {
-        let mut s = Boussinesq2d::new(
-            [32, 32],
-            [m(2.0 * PI), m(2.0 * PI)],
+        let mut s = Boussinesq::new(
+            [16, 16, 16],
+            [m(2.0 * PI); 3],
             periodic(),
             fluid(0.0, 0.0, 0.0, 0.0),
         )
         .with_cfl(cfl);
-        s.initialize(
-            |x, z| wavy(x, z)[0],
-            |x, z| wavy(x, z)[1],
-            |x, z| wavy(x, z)[2],
-        );
+        s.initialize(wavy3, |x| T0 + (x[0] + x[2]).sin() + 0.5 * x[1].cos());
         let (e0, p0, h0) = (s.kinetic_energy(), s.momentum(), s.heat_content());
         s.advance_to(secs(2.0));
         let p = s.momentum();
         let scale = e0.sqrt() * 2.0 * PI;
-        for d in 0..2 {
+        for d in 0..3 {
             assert!(
                 (p[d] - p0[d]).abs() < 1e-12 * scale,
                 "momentum {d}: {p0:?} -> {p:?}"
@@ -121,17 +142,11 @@ fn tg_error(n: usize) -> f64 {
     // Taylor & Green (1937): u = sin x cos z e^{−2νt}, w = −cos x sin z e^{−2νt}
     // solves the incompressible Navier–Stokes equations exactly.
     let nu = 0.05;
-    let mut s = Boussinesq2d::new(
-        [n, n],
-        [m(2.0 * PI), m(2.0 * PI)],
-        periodic(),
-        fluid(nu, nu, 0.0, 0.0),
-    )
-    .with_cfl(0.25);
+    let p = [Side::Periodic; 2];
+    let mut s = plane(n, n, 2.0 * PI, 2.0 * PI, p, p, fluid(nu, nu, 0.0, 0.0)).with_cfl(0.25);
     s.initialize(
-        |x, z| x.sin() * z.cos(),
-        |x, z| -x.cos() * z.sin(),
-        |_, _| T0,
+        |x| [x[0].sin() * x[2].cos(), 0.0, -x[0].cos() * x[2].sin()],
+        |_| T0,
     );
     let t = 2.0;
     s.advance_to(secs(t));
@@ -141,9 +156,9 @@ fn tg_error(n: usize) -> f64 {
     for j in 1..=n {
         for i in 1..=n {
             let (xf, zc) = (i as f64 * h, (j as f64 - 0.5) * h);
-            err = err.max((s.u_face(i, j) - xf.sin() * zc.cos() * decay).abs());
+            err = err.max((s.velocity(0, at(i, j)) - xf.sin() * zc.cos() * decay).abs());
             let (xc, zf) = ((i as f64 - 0.5) * h, j as f64 * h);
-            err = err.max((s.w_face(i, j) + xc.cos() * zf.sin() * decay).abs());
+            err = err.max((s.velocity(2, at(i, j)) + xc.cos() * zf.sin() * decay).abs());
         }
     }
     err
@@ -186,19 +201,24 @@ const GHIA_RE100_U: [(f64, f64); 17] = [
 fn lid_driven_cavity_matches_ghia_at_re_100() {
     let n = 64;
     let wall = Side::wall(Thermal::Adiabatic);
-    let lid = Side::Wall {
-        velocity: Velocity::new::<meter_per_second>(1.0),
+    let zero = Velocity::new::<meter_per_second>(0.0);
+    let lid = Side::NoSlip {
+        velocity: [Velocity::new::<meter_per_second>(1.0), zero, zero],
         thermal: Thermal::Adiabatic,
     };
-    let mut s = Boussinesq2d::new(
-        [n, n],
-        [m(1.0), m(1.0)],
-        [[wall, wall], [wall, lid]],
+    let mut s = plane(
+        n,
+        n,
+        1.0,
+        1.0,
+        [wall, wall],
+        [wall, lid],
         fluid(0.01, 0.01, 0.0, 0.0),
     )
     .with_cfl(0.5);
-    s.initialize(|_, _| 0.0, |_, _| 0.0, |_, _| T0);
-    let profile = |s: &Boussinesq2d| -> Vec<f64> { (1..=n).map(|j| s.u_face(n / 2, j)).collect() };
+    s.initialize(|_| [0.0; 3], |_| T0);
+    let profile =
+        |s: &Boussinesq| -> Vec<f64> { (1..=n).map(|j| s.velocity(0, at(n / 2, j))).collect() };
     let mut last = profile(&s);
     let mut t = 0.0;
     loop {
@@ -251,17 +271,22 @@ fn rb_growth(ra: f64, nz: usize) -> f64 {
     let beta = ra * pr / dt_wall;
     let hot = Side::wall(Thermal::Fixed(kelvin_(T0 + 0.5)));
     let cold = Side::wall(Thermal::Fixed(kelvin_(T0 - 0.5)));
-    let mut s = Boussinesq2d::new(
-        [nx, nz],
-        [m(lx), m(1.0)],
-        [[Side::Periodic; 2], [hot, cold]],
+    let mut s = plane(
+        nx,
+        nz,
+        lx,
+        1.0,
+        [Side::Periodic; 2],
+        [hot, cold],
         fluid(pr, 1.0, beta, 1.0),
     )
     .with_cfl(0.5);
     s.initialize(
-        |_, _| 0.0,
-        |_, _| 0.0,
-        |x, z| T0 + 0.5 - z + 1e-3 * (PI * z).sin() * (a_c * x).cos(),
+        |_| [0.0; 3],
+        |p| {
+            let (x, z) = (p[0], p[2]);
+            T0 + 0.5 - z + 1e-3 * (PI * z).sin() * (a_c * x).cos()
+        },
     );
     // Let the perturbation settle onto the most unstable mode, then fit
     // the exponential rate over a further interval.
@@ -327,21 +352,25 @@ fn heated_cavity_nusselt(ra: f64, n: usize) -> f64 {
     let cold = Side::wall(Thermal::Fixed(kelvin_(T0 - 0.5)));
     let ins = Side::wall(Thermal::Adiabatic);
     // L = 1 m, κ = 1 m² s⁻¹, ν = Pr κ, g = 1 m s⁻², ΔT = 1 K: Ra = β.
-    let mut s = Boussinesq2d::new(
-        [n, n],
-        [m(1.0), m(1.0)],
-        [[hot, cold], [ins, ins]],
+    let mut s = plane(
+        n,
+        n,
+        1.0,
+        1.0,
+        [hot, cold],
+        [ins, ins],
         fluid(pr, 1.0, ra * pr, 1.0),
     )
     .with_cfl(0.5);
-    s.initialize(|_, _| 0.0, |_, _| 0.0, |x, _| T0 + 0.5 - x);
+    s.initialize(|_| [0.0; 3], |x| T0 + 0.5 - x[0]);
     let h = 1.0 / n as f64;
-    let nusselt = |s: &Boussinesq2d| -> f64 {
+    let nusselt = |s: &Boussinesq| -> f64 {
         // −∂T/∂x at the hot wall by the second-order one-sided formula on
         // the points 0, h/2, 3h/2: f'(0) = (−8f₀ + 9f₁ − f₂)/(3h).
         (1..=n)
             .map(|j| {
-                -(-8.0 * (T0 + 0.5) + 9.0 * s.temperature(1, j) - s.temperature(2, j)) / (3.0 * h)
+                -(-8.0 * (T0 + 0.5) + 9.0 * s.temperature(at(1, j)) - s.temperature(at(2, j)))
+                    / (3.0 * h)
                     * h
             })
             .sum()
@@ -382,4 +411,222 @@ fn heated_cavity_matches_de_vahl_davis() {
         assert!((fine - nu_ref).abs() / nu_ref < 0.03, "Ra {ra}: {fine}");
         assert!((ext - nu_ref).abs() / nu_ref < 5e-3, "Ra {ra}: {ext}");
     }
+}
+
+// ---------------------------------------------------------------- 3-D and rotation
+
+fn rate(v: f64) -> AngularVelocity {
+    AngularVelocity::new::<radian_per_second>(v)
+}
+
+fn abc_error(n: usize) -> f64 {
+    // Arnold–Beltrami–Childress flow u = (A sin z + C cos y, B sin x + A cos z,
+    // C sin y + B cos x) satisfies ∇×u = u, so (u·∇)u = ∇(|u|²/2) is balanced
+    // by pressure and ∇²u = −u: it decays as e^{−νt} as an exact solution of
+    // the 3-D Navier–Stokes equations (Dombre et al., J. Fluid Mech. 167,
+    // 353–391 (1986), doi:10.1017/S0022112086002859).
+    let (a, b, c, nu) = (1.0, 0.8, 0.6, 0.05);
+    let abc = |x: [f64; 3]| {
+        [
+            a * x[2].sin() + c * x[1].cos(),
+            b * x[0].sin() + a * x[2].cos(),
+            c * x[1].sin() + b * x[0].cos(),
+        ]
+    };
+    let mut s = Boussinesq::new(
+        [n; 3],
+        [m(2.0 * PI); 3],
+        periodic(),
+        fluid(nu, nu, 0.0, 0.0),
+    )
+    .with_cfl(0.3);
+    s.initialize(abc, |_| T0);
+    let t = 1.0;
+    s.advance_to(secs(t));
+    let decay = (-nu * t).exp();
+    let h = 2.0 * PI / n as f64;
+    let mut err: f64 = 0.0;
+    for k in 1..=n {
+        for j in 1..=n {
+            for i in 1..=n {
+                let centre = [i, j, k].map(|q| (q as f64 - 0.5) * h);
+                for comp in 0..3 {
+                    let mut x = centre;
+                    x[comp] += 0.5 * h;
+                    let exact = abc(x)[comp] * decay;
+                    err = err.max((s.velocity(comp, [i, j, k]) - exact).abs());
+                }
+            }
+        }
+    }
+    err
+}
+
+#[test]
+fn abc_beltrami_flow_converges_at_second_order_in_3d() {
+    let ns = [8, 16, 32];
+    let e = parallel(ns.to_vec(), abc_error);
+    let hs: Vec<f64> = ns.iter().map(|&n| 1.0 / n as f64).collect();
+    let orders = observed_orders(&hs, &e);
+    eprintln!("ABC flow: max error {e:?}, orders {orders:?}");
+    assert!(orders.iter().all(|p| (1.85..2.3).contains(p)), "{orders:?}");
+}
+
+#[test]
+fn inertial_oscillation_has_the_exact_period_and_third_order_accuracy() {
+    // A uniform horizontal current in a frame rotating at Ω about z obeys
+    // du/dt = f v, dv/dt = −f u with f = 2Ω: it turns clockwise at the
+    // inertial frequency f, u = U cos ft, v = −U sin ft (Vallis 2017, §2.2).
+    // The Coriolis force does no work, and SSP-RK3 is third order.
+    let f = 1.0e-4; // s⁻¹, mid-latitude Coriolis parameter (Vallis 2017, §2.2.3)
+    let run = |steps: usize| {
+        let mut s = Boussinesq::new(
+            [4, 4, 2],
+            [m(1.0); 3],
+            periodic(),
+            fluid(0.0, 0.0, 0.0, 0.0),
+        )
+        .with_rotation([rate(0.0), rate(0.0), rate(0.5 * f)]);
+        s.initialize(|_| [0.3, 0.0, 0.0], |_| T0);
+        let period = 2.0 * PI / f;
+        let dt = period / steps as f64;
+        for _ in 0..steps {
+            s.step(secs(dt));
+        }
+        let (u, v) = (s.velocity(0, [1, 1, 1]), s.velocity(1, [1, 1, 1]));
+        ((u - 0.3).abs().max(v.abs()), s.kinetic_energy())
+    };
+    let steps = [32, 64, 128];
+    let res: Vec<(f64, f64)> = steps.iter().map(|&n| run(n)).collect();
+    let errs: Vec<f64> = res.iter().map(|r| r.0).collect();
+    let hs: Vec<f64> = steps.iter().map(|&n| 1.0 / n as f64).collect();
+    let orders = observed_orders(&hs, &errs);
+    eprintln!("inertial oscillation after one period: errors {errs:?}, orders {orders:?}");
+    assert!(orders.iter().all(|p| (2.8..3.3).contains(p)), "{orders:?}");
+    assert!(errs[2] < 1e-3 * 0.3);
+}
+
+/// Exact Ekman layer over a no-slip bottom (z = 0) under a free-slip lid
+/// at z = H, driven by a geostrophic current U along x: with
+/// q = (u − U) + i v, ν q'' = i f q, so q = A e^{kz} + B e^{−kz},
+/// k = (1 + i)/δ, δ = √(2ν/f), q(0) = −U, q'(H) = 0 (Ekman, Ark. Mat.
+/// Astron. Fys. 2(11), 1–52 (1905); Vallis 2017, §5.7).
+fn ekman_exact(z: f64, u: f64, delta: f64, depth: f64) -> [f64; 2] {
+    // Complex numbers as (re, im).
+    let mul = |a: (f64, f64), b: (f64, f64)| (a.0 * b.0 - a.1 * b.1, a.0 * b.1 + a.1 * b.0);
+    let div = |a: (f64, f64), b: (f64, f64)| {
+        let d = b.0 * b.0 + b.1 * b.1;
+        ((a.0 * b.0 + a.1 * b.1) / d, (a.1 * b.0 - a.0 * b.1) / d)
+    };
+    let cexp = |a: (f64, f64)| (a.0.exp() * a.1.cos(), a.0.exp() * a.1.sin());
+    let k = (1.0 / delta, 1.0 / delta);
+    let e2 = cexp(mul((-2.0 * depth, 0.0), k)); // e^{−2kH}
+    let b = div((-u, 0.0), (1.0 + e2.0, e2.1));
+    let a = mul(b, e2);
+    let q1 = mul(a, cexp(mul((z, 0.0), k)));
+    let q2 = mul(b, cexp(mul((-z, 0.0), k)));
+    [u + q1.0 + q2.0, q1.1 + q2.1]
+}
+
+fn ekman_error(nz: usize) -> f64 {
+    // ν = 10⁻⁶ m² s⁻¹ is the magnitude for water near 20 °C and
+    // f = 10⁻⁴ s⁻¹ a mid-latitude value, giving δ ≈ 0.14 m (a rotating-tank
+    // scale). The comparison is with the exact solution for the same ν and
+    // f, so their precise values do not matter.
+    let (nu, f, u): (f64, f64, f64) = (1.0e-6, 1.0e-4, 0.01);
+    let delta = (2.0 * nu / f).sqrt();
+    let depth = 5.0 * delta;
+    let bottom = Side::wall(Thermal::Adiabatic);
+    let top = Side::FreeSlip {
+        thermal: Thermal::Adiabatic,
+    };
+    let mut s = Boussinesq::new(
+        [1, 1, nz],
+        [m(1.0), m(1.0), m(depth)],
+        [[Side::Periodic; 2], [Side::Periodic; 2], [bottom, top]],
+        fluid(nu, nu, 0.0, 0.0),
+    )
+    .with_rotation([rate(0.0), rate(0.0), rate(0.5 * f)])
+    // Geostrophic balance f ẑ×(U x̂) = −∇p/ρ₀ needs the pressure-gradient
+    // force (0, fU, 0).
+    .with_body_force([
+        Acceleration::new::<meter_per_second_squared>(0.0),
+        Acceleration::new::<meter_per_second_squared>(f * u),
+        Acceleration::new::<meter_per_second_squared>(0.0),
+    ]);
+    // Start from the exact profile and let the discrete solution relax to
+    // its own steady state (the start-up transient is O(h²) and decays on
+    // the slowest viscous mode, rate νπ²/(4H²) ≈ f/20, so 150/f leaves e^{−7}).
+    s.initialize(
+        |x| {
+            let e = ekman_exact(x[2], u, delta, depth);
+            [e[0], e[1], 0.0]
+        },
+        |_| T0,
+    );
+    s.advance_to(secs(150.0 / f));
+    let h = depth / nz as f64;
+    (1..=nz)
+        .map(|k| {
+            let z = (k as f64 - 0.5) * h;
+            let ex = ekman_exact(z, u, delta, depth);
+            (s.velocity(0, [1, 1, k]) - ex[0])
+                .abs()
+                .max((s.velocity(1, [1, 1, k]) - ex[1]).abs())
+        })
+        .fold(0.0, f64::max)
+}
+
+#[test]
+fn ekman_spiral_is_reproduced_at_second_order() {
+    let ns = [24, 48, 96];
+    let e = parallel(ns.to_vec(), ekman_error);
+    let hs: Vec<f64> = ns.iter().map(|&n| 1.0 / n as f64).collect();
+    let orders = observed_orders(&hs, &e);
+    eprintln!("Ekman spiral: max error {e:?} m/s, orders {orders:?}");
+    assert!(orders.iter().all(|p| (1.8..2.3).contains(p)), "{orders:?}");
+    // Independent checks of the reference solution: no slip at the bottom,
+    // and for a deep layer the classical spiral
+    // u = U(1 − e^{−ζ} cos ζ), v = U e^{−ζ} sin ζ, ζ = z/δ (Vallis 2017, §5.7).
+    let d: f64 = (2.0f64 * 1.0e-6 / 1.0e-4).sqrt();
+    let wall = ekman_exact(0.0, 0.01, d, 5.0 * d);
+    assert!(wall[0].abs() < 1e-15 && wall[1].abs() < 1e-15);
+    for zeta in [0.3, 1.0, 2.5] {
+        let e = ekman_exact(zeta * d, 0.01, d, 60.0 * d);
+        let u = 0.01 * (1.0 - (-zeta).exp() * zeta.cos());
+        let v = 0.01 * (-zeta).exp() * zeta.sin();
+        assert!(
+            (e[0] - u).abs() < 1e-15 && (e[1] - v).abs() < 1e-15,
+            "{zeta}"
+        );
+    }
+}
+
+#[test]
+fn rotation_does_no_work() {
+    // Inviscid 3-D flow in a rotating periodic box: the discrete Coriolis
+    // force is perpendicular to u in the energy norm, so kinetic energy
+    // changes only through SSP-RK3's (ωΔt)⁴/24 damping per step. That loss
+    // must fall like Δt³ (a factor 8 per halving), which a spatial energy
+    // source would not.
+    let run = |cfl: f64| {
+        let mut s = Boussinesq::new(
+            [12, 12, 12],
+            [m(2.0 * PI); 3],
+            periodic(),
+            fluid(0.0, 0.0, 0.0, 0.0),
+        )
+        .with_rotation([rate(0.6), rate(0.4), rate(2.0)])
+        .with_cfl(cfl);
+        s.initialize(wavy3, |_| T0);
+        let e0 = s.kinetic_energy();
+        s.advance_to(secs(1.0));
+        (e0 - s.kinetic_energy()) / e0
+    };
+    let (a, b) = (run(0.2), run(0.1));
+    eprintln!(
+        "rotating KE loss: {a:.3e} (CFL 0.2), {b:.3e} (CFL 0.1), ratio {:.2}",
+        a / b
+    );
+    assert!(a > 0.0 && a / b > 6.5, "{a} {b}");
 }
