@@ -52,7 +52,7 @@ pub mod prelude {
 /// thermodynamic temperature, amount of substance, luminous intensity.
 pub mod derived {
     use uom::si::{Quantity, ISQ, SI};
-    use uom::typenum::{N1, N2, N3, N4, P1, P3, Z0};
+    use uom::typenum::{N1, N2, N3, N4, P1, P2, P3, Z0};
 
     /// Quantity with the given base-dimension exponents, stored as `f64` SI.
     pub type Q<L, M, T, I, Th, N, J> = Quantity<ISQ<L, M, T, I, Th, N, J>, SI<f64>, f64>;
@@ -69,6 +69,8 @@ pub mod derived {
     pub type Stiffness = Q<Z0, P1, N2, Z0, Z0, Z0, Z0>;
     /// Reciprocal amount of substance, mol⁻¹ (Avogadro constant).
     pub type PerAmount = Q<Z0, Z0, Z0, Z0, Z0, N1, Z0>;
+    /// Temperature per pressure, K Pa⁻¹ = K m s² kg⁻¹ (Joule–Thomson coefficient).
+    pub type JouleThomsonCoefficient = Q<P1, N1, P2, Z0, P1, Z0, Z0>;
 }
 
 #[cfg(test)]

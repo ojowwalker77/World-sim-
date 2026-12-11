@@ -1,0 +1,17 @@
+[package]
+name = "worldsim-thermo"
+description = "Equilibrium thermodynamics: Helmholtz equations of state (IAPWS-95 water) and ideal gases"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+worldsim-units.workspace = true
+worldsim-constants.workspace = true
+
+[dev-dependencies]
+worldsim-verify.workspace = true
+
+[lints]
+workspace = true

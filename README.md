@@ -41,7 +41,21 @@ modelled separately, every planet lands within 0.7 km of JPL's position
 modelled yet). Without relativity, Mercury is off by 49 km, as theory predicts.
 Model card: `docs/models/nbody-gravity.md`.
 
-Next: **M2b** rigid-body rotation (Euler's equations), then **M3** thermodynamics.
+**M3 Thermodynamics (water)**
+
+| Crate | What it does |
+| --- | --- |
+| `worldsim-thermo` | Helmholtz fundamental equations of state (the real-gas foundation), IAPWS-95 for water (all equilibrium properties, (T, p) states, vapour–liquid saturation, two-phase mixtures), and the ideal-gas law. Model cards `docs/models/iapws95-water.md`, `docs/models/ideal-gas.md`. |
+
+M3 gate: every value of the IAPWS-95 verification Tables 6, 7 and 8 is
+reproduced to all nine printed digits; 265 states from 255 K to 1273 K and
+100 Pa to 1 GPa agree with CoolProp to 10⁻¹⁰; analytic derivatives converge
+against finite differences at order 2; the first law closes around a cycle
+at order 4; Clausius–Clapeyron, Mayer and the virial limit hold.
+
+Next: **M2b** rigid-body rotation (Euler's equations), and M3 follow-ups: ice
+(IAPWS R10-06), a (ρ, u) flash for fluid solvers, and water transport
+properties.
 
 ## Build and test
 
@@ -70,6 +84,8 @@ crates/constants   CODATA 2022 table, defining and derived constants
 crates/integrate   ODE integrators with declared properties
 crates/verify      convergence-order and drift analysis
 crates/mechanics   oscillator and Kepler models with exact solutions
+crates/thermo      equations of state: IAPWS-95 water, ideal gas
   data/            vendored NIST listing (see data/README.md)
+tools/             reference-data generators (test oracles, not dependencies)
 docs/              engineering rules, model-card template, determinism notes
 ```
