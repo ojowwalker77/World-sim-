@@ -9,6 +9,7 @@ members = [
     "crates/thermo",
     "crates/fluids",
     "crates/chemistry",
+    "crates/solids",
 ]
 
 [workspace.package]
@@ -49,3 +50,9 @@ opt-level = 3
 # crate in dev/test builds changes no results (no fast-math in Rust).
 [profile.dev.package.worldsim-chemistry]
 opt-level = 2
+
+# Finite-element verification tests run mesh-refinement studies with a
+# direct skyline solver; optimising this crate in dev/test builds keeps them
+# short and changes no results (no fast-math in Rust).
+[profile.dev.package.worldsim-solids]
+opt-level = 3

@@ -1,0 +1,17 @@
+[package]
+name = "worldsim-solids"
+description = "Solid mechanics and materials: elasticity, thermoelasticity, heat conduction in solids, finite elements, mineral and rock data"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+worldsim-units.workspace = true
+worldsim-constants.workspace = true
+
+[dev-dependencies]
+worldsim-verify.workspace = true
+
+[lints]
+workspace = true
