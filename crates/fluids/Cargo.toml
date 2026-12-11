@@ -10,6 +10,7 @@ license.workspace = true
 worldsim-units.workspace = true
 worldsim-constants.workspace = true
 rayon = "1.10"
+rustfft = "6"
 
 [dev-dependencies]
 worldsim-verify.workspace = true

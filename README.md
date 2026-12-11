@@ -147,6 +147,16 @@ Hill's pressure within 0.1 %; the strip footing converges to Prandtl's limit
 (J2 extrapolates to 0.2 %; Mohr–Coulomb within 5 % on the finest mesh).
 Model card: `docs/models/plasticity.md`.
 
+**M6c Fracture and finite strain** (`fem::fracture`, `fem::hyperelastic`)
+
+Domain J-integral and mode I stress intensity for cracks in elastic
+bodies, measured fracture toughness of six rocks (Backers 2004), and a
+compressible neo-Hookean solid for large deformations (total Lagrangian,
+Newton). Gate: K of a centre crack matches the handbook to 0.2 % on three
+paths and equals the energy release rate from crack extension; finite
+stretch, shear and 60° rotation are reproduced exactly; Newton converges
+quadratically; manufactured solutions converge at O(h²) (Q4) and O(h³) (Q9).
+Model cards: `docs/models/fracture.md`, `docs/models/finite-strain.md`.
 
 **M7a Coupling** (`worldsim-coupling`)
 
