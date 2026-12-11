@@ -137,6 +137,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "worldsim-thermo"
+version = "0.1.0"
+dependencies = [
+ "worldsim-constants",
+ "worldsim-units",
+ "worldsim-verify",
+]
+
+[[package]]
 name = "worldsim-units"
 version = "0.1.0"
 dependencies = [
