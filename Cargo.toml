@@ -1,6 +1,12 @@
 [workspace]
 resolver = "2"
-members = ["crates/units", "crates/constants"]
+members = [
+    "crates/units",
+    "crates/constants",
+    "crates/integrate",
+    "crates/verify",
+    "crates/mechanics",
+]
 
 [workspace.package]
 version = "0.1.0"
@@ -12,6 +18,9 @@ repository = "https://github.com/ojowwalker77/World-sim-"
 [workspace.dependencies]
 uom = { version = "0.38", default-features = false, features = ["autoconvert", "f64", "si", "std"] }
 worldsim-units = { path = "crates/units" }
+worldsim-constants = { path = "crates/constants" }
+worldsim-integrate = { path = "crates/integrate" }
+worldsim-verify = { path = "crates/verify" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
@@ -19,6 +28,8 @@ missing_docs = "warn"
 
 [workspace.lints.clippy]
 float_cmp = "allow"
+# Indexed loops read like the textbook formulas in numerical kernels.
+needless_range_loop = "allow"
 
 [profile.release]
 # No fast-math style reordering exists in Rust by default; keep it that way.

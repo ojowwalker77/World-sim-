@@ -63,6 +63,8 @@ pub mod derived {
     pub type GravitationalCoefficient = Q<P3, N1, N2, Z0, Z0, Z0, Z0>;
     /// Electric charge per amount of substance, C mol⁻¹ (Faraday constant).
     pub type MolarCharge = Q<Z0, Z0, P1, P1, Z0, N1, Z0>;
+    /// Force per length, N m⁻¹ = kg s⁻² (spring constant, stiffness).
+    pub type Stiffness = Q<Z0, P1, N2, Z0, Z0, Z0, Z0>;
     /// Reciprocal amount of substance, mol⁻¹ (Avogadro constant).
     pub type PerAmount = Q<Z0, Z0, Z0, Z0, Z0, N1, Z0>;
 }
