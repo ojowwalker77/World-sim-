@@ -326,6 +326,12 @@ pub struct Boussinesq {
     div: Vec<f64>,
     phi: Vec<f64>,
     poisson: Poisson,
+    /// Per-face wall temperatures overriding a `Thermal::Fixed` value,
+    /// `[d][side]`, K (see [`Boussinesq::set_wall_temperature`]).
+    wall_temp: [[Option<Vec<f64>>; 2]; 3],
+    /// ∫ (wall heat flux) dt over the last step, per wall face, into the
+    /// fluid, K m³ (`[d][side]`).
+    wall_heat: [[Vec<f64>; 2]; 3],
 }
 
 impl Boussinesq {
@@ -386,6 +392,11 @@ impl Boussinesq {
             div: vec![0.0; cells],
             phi: vec![0.0; cells],
             poisson: Poisson::new(n, h, bc),
+            wall_temp: Default::default(),
+            wall_heat: [0, 1, 2].map(|d| {
+                let m = n[(d + 1) % 3] * n[(d + 2) % 3];
+                [vec![0.0; m], vec![0.0; m]]
+            }),
         }
     }
 
@@ -536,6 +547,11 @@ impl Boussinesq {
         }
     }
 
+    /// Fluid properties.
+    pub fn fluid(&self) -> BoussinesqFluid {
+        self.fluid
+    }
+
     /// Number of cells.
     pub fn cells(&self) -> [usize; 3] {
         self.n
@@ -615,7 +631,13 @@ impl Boussinesq {
                 self.vel[d][g0] = 0.0;
                 self.vel[d][ind] = 0.0;
                 self.vel[d][g1] = 0.0;
-                for (side, g, inner) in [(self.sides[d][0], g0, i1), (self.sides[d][1], g1, ind)] {
+                // Wall-face index of this row, clamped for edge ghosts.
+                let face = a.clamp(1, n[e1]) - 1 + n[e1] * (b.clamp(1, n[e2]) - 1);
+                for (w, (side, g, inner)) in
+                    [(self.sides[d][0], g0, i1), (self.sides[d][1], g1, ind)]
+                        .into_iter()
+                        .enumerate()
+                {
                     for c in (0..3).filter(|&c| c != d) {
                         self.vel[c][g] = match side {
                             Side::NoSlip { velocity, .. } => {
@@ -625,7 +647,10 @@ impl Boussinesq {
                         };
                     }
                     self.temp[g] = match side.thermal() {
-                        Some(Thermal::Fixed(tw)) => 2.0 * tw.value - self.temp[inner],
+                        Some(Thermal::Fixed(tw)) => {
+                            let tw = self.wall_temp[d][w].as_ref().map_or(tw.value, |p| p[face]);
+                            2.0 * tw - self.temp[inner]
+                        }
                         _ => self.temp[inner],
                     };
                     self.salt[g] = self.salt[inner];
@@ -912,6 +937,70 @@ impl Boussinesq {
         r
     }
 
+    /// Adds `weight` × (diffusive heat flux through every wall face into
+    /// the fluid) × face area, K m³. The flux is exactly the one the
+    /// temperature right-hand side uses: (κ + ν_t/Pr_t)(T_ghost − T_inner)/Δx
+    /// (normal velocity vanishes on walls, so there is no advective part),
+    /// which makes Σ wall heat equal the change of [`Self::heat_content`].
+    fn accumulate_wall_heat(&mut self, weight: f64) {
+        let n = self.n;
+        let inv_prt = self.sgs.map_or(0.0, |m| 1.0 / m.prandtl_t);
+        let walls: Vec<usize> = (0..3).filter(|&d| !self.periodic(d)).collect();
+        for d in walls {
+            let (e1, e2) = ((d + 1) % 3, (d + 2) % 3);
+            let s = self.stride[d];
+            let area = self.h[e1] * self.h[e2];
+            for b in 1..=n[e2] {
+                for a in 1..=n[e1] {
+                    let mut p = [0; 3];
+                    p[e1] = a;
+                    p[e2] = b;
+                    let base = self.id(p);
+                    let face = a - 1 + n[e1] * (b - 1);
+                    for (w, g, inner) in [
+                        (0, base, base + s),
+                        (1, base + (n[d] + 1) * s, base + n[d] * s),
+                    ] {
+                        let mut k = self.fluid.kappa;
+                        if self.sgs.is_some() {
+                            k += 0.5 * (self.nut[g] + self.nut[inner]) * inv_prt;
+                        }
+                        let flux = k * (self.temp[g] - self.temp[inner]) / self.h[d];
+                        self.wall_heat[d][w][face] += weight * flux * area;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Prescribes a wall temperature per face on side `side` (0 = lower,
+    /// 1 = upper) of direction `d`, overriding the uniform value of a
+    /// [`Thermal::Fixed`] wall there (which it requires). Faces are ordered
+    /// with the first tangential direction (d + 1) mod 3 fastest, then
+    /// (d + 2) mod 3; `None` restores the uniform value. This is how a
+    /// coupled solid hands its surface temperature to the fluid.
+    pub fn set_wall_temperature(&mut self, d: usize, side: usize, values: Option<&[f64]>) {
+        assert!(
+            matches!(self.sides[d][side].thermal(), Some(Thermal::Fixed(_))),
+            "wall {d}/{side} is not isothermal"
+        );
+        let m = self.n[(d + 1) % 3] * self.n[(d + 2) % 3];
+        self.wall_temp[d][side] = values.map(|v| {
+            assert_eq!(v.len(), m, "one temperature per wall face");
+            v.to_vec()
+        });
+        self.fill_ghosts();
+    }
+
+    /// Heat that entered the fluid through each face of wall `side` of
+    /// direction `d` during the last [`Self::step`], per unit ρc_p, K m³
+    /// (multiply by ρ c_p for joules). Ordered as in
+    /// [`Self::set_wall_temperature`]. Over a step,
+    /// Δ[`Self::heat_content`] = Σ over all walls of this heat, to round-off.
+    pub fn wall_heat(&self, d: usize, side: usize) -> &[f64] {
+        &self.wall_heat[d][side]
+    }
+
     /// Largest stable step: Δt = CFL / max(Σ_d |u_d|/Δx_d + |2Ω|,
     /// 2 max(ν, κ) Σ_d Δx_d⁻²), over active directions. SSP-RK3 is stable
     /// for central advection and rotation up to √3 on the imaginary axis
@@ -965,8 +1054,18 @@ impl Boussinesq {
         if self.kappa_s.is_some() {
             self.salt0.copy_from_slice(&self.salt);
         }
-        for (a, b) in [(0.0, 1.0), (0.75, 0.25), (1.0 / 3.0, 2.0 / 3.0)] {
+        for side in self.wall_heat.iter_mut().flatten() {
+            side.iter_mut().for_each(|q| *q = 0.0);
+        }
+        // Shu–Osher stages; the update equals u⁰ + Δt (L⁰ + L¹ + 4L²)/6,
+        // so the wall heat of the step is the same combination of the
+        // stage wall fluxes.
+        for (stage, (a, b)) in [(0.0, 1.0), (0.75, 0.25), (1.0 / 3.0, 2.0 / 3.0)]
+            .into_iter()
+            .enumerate()
+        {
             self.evaluate_rhs();
+            self.accumulate_wall_heat([1.0, 1.0, 4.0][stage] / 6.0 * dt);
             for c in 0..3 {
                 let mut v = std::mem::take(&mut self.vel[c]);
                 let (v0, r) = (&self.vel0[c], &self.rvel[c]);

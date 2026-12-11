@@ -197,3 +197,14 @@ inertia terms checked to be negligible. Gate: a fused-silica rod quenched
 from 200 °C converges at O(h²) to the Timoshenko–Goodier/Bessel-series
 stresses (1e-5 of αEΔT/(1−ν) on the finest grid). Model card:
 `docs/models/thermal-shock.md`.
+
+**M7c Fluid–solid heat exchange** (`worldsim-coupling::fluid_solid`)
+
+A Boussinesq fluid coupled to a conducting solid wall through their shared
+surface, with the interface heat handed over exactly (the fluid now reports
+per-face wall heat from its own Runge–Kutta fluxes and accepts a per-face
+wall temperature). Gate: the Kaminski & Prakash air cavity with a thick
+conducting wall, Ra 7.1×10²–7.1×10⁴ and wall/fluid conductivity 1–10,
+matches the published mean Nusselt numbers within 0.3 % after grid
+extrapolation, converging at second order; energy conserved to 1e-14.
+Model card: `docs/models/conjugate-convection.md`.
