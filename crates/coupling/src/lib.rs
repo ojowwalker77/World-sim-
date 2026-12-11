@@ -11,6 +11,7 @@
 //!   change of total inventory = what crossed the outer boundary.
 //! - [`conduction`]: a 1-D finite-volume heat-conduction participant with
 //!   exact discrete energy accounting at its boundaries.
+//! - [`conduction2d`]: the same for a 2-D rectangular block.
 //! - [`interface`]: conjugate heat transfer between two bodies through a
 //!   shared interface, monolithic or partitioned (Dirichlet–Neumann,
 //!   staggered or iterated to convergence), with the energy that crosses
@@ -24,6 +25,9 @@
 //!   thermal stress in the `worldsim-solids` finite elements, with checks
 //!   that the dropped coupling and inertia terms are negligible. Model
 //!   card: `thermal-shock.md`.
+//! - [`fluid_solid`]: conjugate heat transfer between a Boussinesq fluid
+//!   (`worldsim-fluids`) and a conducting solid wall, with the interface
+//!   heat handed over exactly. Model card: `conjugate-convection.md`.
 //! - [`analytic`]: exact solutions used as references (two bodies in
 //!   contact, the two-phase Neumann solution, the quenched cylinder) and
 //!   the error and Bessel functions.
@@ -35,6 +39,8 @@
 pub mod analytic;
 pub mod budget;
 pub mod conduction;
+pub mod conduction2d;
+pub mod fluid_solid;
 pub mod interface;
 pub mod phase_change;
 pub mod splitting;

@@ -135,7 +135,13 @@ with a β-plane, the u equation averages the product f v over the four
 neighbouring v faces and the v equation multiplies the averaged u by f at
 its own face, which keeps the Coriolis force energy-neutral.
 Walls: no-slip (optionally moving) or free-slip, isothermal or adiabatic;
-or periodic. Time step:
+or periodic. An isothermal wall can take a temperature per face
+(`set_wall_temperature`, how a coupled solid hands over its surface
+temperature), and every wall reports the heat that crossed each face during
+the last step (`wall_heat`), from the same fluxes the update used: the
+SSP-RK3 step is u⁰ + Δt(L⁰ + L¹ + 4L²)/6, so the wall heat is that
+combination of the stage fluxes (κ + ν_t/Pr_t)(T_ghost − T_inner)/Δx, and
+the change of ∫T dV equals the sum over the walls to round-off. Time step:
 Δt = CFL / max(Σ_d |u_d|/Δx_d + |2Ω| (largest over the domain), 2 max(ν, κ) Σ_d Δx_d⁻²).
 Central differencing of advection is non-dissipative: the cell Péclet and
 Reynolds numbers must stay order one or the solution oscillates, so the
@@ -161,6 +167,8 @@ grid must resolve the boundary layers.
 | Taylor–Green vortex, 16²–64² | Taylor & Green (1937) exact | order 1.9–2.2 | pass (1.97, 1.99) |
 | Lid-driven cavity Re 100, 64² | Ghia, Ghia & Shin (1982) Table I | 0.005 U | pass (0.0038) |
 | Rayleigh–Bénard onset, rigid plates | Ra_c = 1707.762 (Reid & Harris 1958; Chandrasekhar 1961) | each grid 1 %, extrapolated 0.3 % | pass (1693.0, 1699.6 → 1708.1) |
+| Wall heat closes ∫T dV budget (non-uniform wall profile, with and without LES) | discrete identity | 10⁻¹⁴ relative per step | pass (2.9e-15, 2.6e-15) |
+| Uniform per-face wall temperature = `Thermal::Fixed` | bitwise | exact | pass |
 | Heated square cavity, Pr 0.71, Ra 10³/10⁴/10⁵ | de Vahl Davis (1983), Nu 1.118/2.243/4.519 | fine grid 3 %, extrapolated 0.5 % | pass (1.1176, 2.2392, 4.5112) |
 
 ## Known limitations

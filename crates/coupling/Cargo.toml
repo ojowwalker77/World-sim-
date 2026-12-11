@@ -11,6 +11,7 @@ worldsim-units.workspace = true
 worldsim-constants.workspace = true
 worldsim-thermo = { path = "../thermo" }
 worldsim-solids = { path = "../solids" }
+worldsim-fluids = { path = "../fluids" }
 
 [dev-dependencies]
 worldsim-verify.workspace = true
