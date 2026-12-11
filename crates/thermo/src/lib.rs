@@ -22,6 +22,9 @@
 //! - [`transport`]: viscosity (IAPWS R12-08) and thermal conductivity
 //!   (IAPWS R15-11) of water with critical enhancements, and ice Ih
 //!   conductivity.
+//! - [`humid_air`]: saturation vapour pressure over water and ice, latent
+//!   heats, the enhancement factor and saturation specific humidity for
+//!   atmosphere models.
 //! - [`ideal_gas`]: the ideal-gas law and Dalton's law with the CODATA 2022
 //!   molar gas constant.
 //!
@@ -44,6 +47,7 @@
 
 pub mod fluid;
 pub mod helmholtz;
+pub mod humid_air;
 pub mod iapws95;
 pub mod ice;
 pub mod ideal_gas;

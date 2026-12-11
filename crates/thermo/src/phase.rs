@@ -100,15 +100,34 @@ pub fn melting_pressure(
         })
 }
 
+/// R14-08 sublimation curve coefficients a_i, b_i.
+const SUB_A: [f64; 3] = [-0.212144006e2, 0.273203819e2, -0.610598130e1];
+const SUB_B: [f64; 3] = [0.333333333e-2, 0.120666667e1, 0.170333333e1];
+
 fn sublimation_pressure_si(t: f64) -> Option<f64> {
     if !(50.0..=TRIPLE_POINT_TEMPERATURE).contains(&t) {
         return None;
     }
+    Some(sublimation_pressure_slope_si(t).0)
+}
+
+/// R14-08 sublimation pressure and its slope (Pa, Pa/K), unchecked:
+/// ln(p/p_t) = θ⁻¹ Σ a_i θ^{b_i}, θ = T/T_t, so
+/// d ln p/dT = T_t⁻¹ Σ a_i (b_i − 1) θ^{b_i − 2}.
+pub(crate) fn sublimation_pressure_slope_si(t: f64) -> (f64, f64) {
     let th = t / TRIPLE_POINT_TEMPERATURE;
-    let a = [-0.212144006e2, 0.273203819e2, -0.610598130e1];
-    let b = [0.333333333e-2, 0.120666667e1, 0.170333333e1];
-    let s: f64 = a.iter().zip(b).map(|(a, b)| a * th.powf(b)).sum();
-    Some(TRIPLE_POINT_PRESSURE * (s / th).exp())
+    let s: f64 = SUB_A
+        .iter()
+        .zip(SUB_B)
+        .map(|(a, b)| a * th.powf(b - 1.0))
+        .sum();
+    let ds: f64 = SUB_A
+        .iter()
+        .zip(SUB_B)
+        .map(|(a, b)| a * (b - 1.0) * th.powf(b - 2.0))
+        .sum();
+    let p = TRIPLE_POINT_PRESSURE * s.exp();
+    (p, p * ds / TRIPLE_POINT_TEMPERATURE)
 }
 
 /// Sublimation pressure p_sub(T) of ice Ih (IAPWS R14-08), 50–273.16 K.

@@ -226,6 +226,17 @@ impl HelmholtzFluid {
         SpecificVolume::new::<cubic_meter_per_kilogram>(s / self.reducing_density)
     }
 
+    /// [`Self::second_virial_coefficient`] in m³/kg (SI kernel).
+    pub(crate) fn second_virial_coefficient_si(&self, t: f64) -> f64 {
+        let tau = self.reducing_temperature / t;
+        let s: f64 = self
+            .residual
+            .iter()
+            .map(|term| term.d_at_zero_density(tau))
+            .sum();
+        s / self.reducing_density
+    }
+
     /// Molar mass.
     pub fn molar_mass(&self) -> MolarMass {
         MolarMass::new::<kilogram_per_mole>(self.molar_mass)

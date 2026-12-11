@@ -115,6 +115,13 @@ and thermal conductivity (IAPWS R15-11) with their critical enhancements,
 reproducing every check value of both releases, and ice Ih conductivity.
 Model card `docs/models/water-transport.md`.
 
+Moist air (`worldsim-thermo::humid_air`): saturation vapour pressure over
+water (including supercooled) and ice, latent heats, the enhancement factor
+from virial theory, and saturation specific humidity, as fast kernels for
+the atmosphere. Checked against exact IAPWS-95/IAPWS-06 equilibria and
+ASHRAE RP-1485 (enhancement factor within 1.5e-4 at 1 atm). Model card
+`docs/models/humid-air.md`.
+
 **Radiation, part 1** (`worldsim-radiation`)
 
 Sunlight and heat radiation in an atmospheric column: Planck emission from the
@@ -130,8 +137,8 @@ core. Gas absorption from HITRAN comes next. Model card
 `docs/models/radiative-transfer.md`.
 
 Next: **M2b** rigid-body rotation (Euler's equations), and water follow-ups:
-transport properties (viscosity, thermal conductivity) and an ice-aware
-(ρ, u) equilibrium for freezing flow cells.
+an ice-aware (ρ, u) equilibrium for freezing flow cells, and seawater
+transport properties.
 
 ## Build and test
 
@@ -236,3 +243,13 @@ conducting wall, Ra 7.1×10²–7.1×10⁴ and wall/fluid conductivity 1–10,
 matches the published mean Nusselt numbers within 0.3 % after grid
 extrapolation, converging at second order; energy conserved to 1e-14.
 Model card: `docs/models/conjugate-convection.md`.
+
+**Gas transport** (`worldsim-chemistry::transport`)
+
+Mixture-averaged viscosity, thermal conductivity and diffusion
+coefficients from Chapman–Enskog kinetic theory with the Monchick–Mason
+Stockmayer collision integrals and the GRI-Mech 3.0 transport data (the
+first half of reacting flow). Gate: matches Cantera 3.2 on 13 species,
+91 diffusion pairs and burned/unburned mixtures within 0.5 %, and measured
+reference correlations for N2, O2, Ar, H2, CO2, CH4 within 6–8 %. Model
+card: `docs/models/gas-transport.md`.
