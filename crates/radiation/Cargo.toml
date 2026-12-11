@@ -1,0 +1,17 @@
+[package]
+name = "worldsim-radiation"
+description = "Atmospheric radiative transfer: Planck emission, Rayleigh scattering, solar geometry, two-stream solvers and column heating rates"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+worldsim-units.workspace = true
+worldsim-constants.workspace = true
+
+[dev-dependencies]
+worldsim-verify.workspace = true
+
+[lints]
+workspace = true

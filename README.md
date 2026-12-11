@@ -107,6 +107,20 @@ ocean casts (worst error 0.9 % of the allowance), reproduces the IAPWS-08
 and SR7-09 tables to every printed digit, and agrees with IAPWS-95 at zero
 salinity to 6e-8 in density. Model card `docs/models/seawater-teos10.md`.
 
+**Radiation, part 1** (`worldsim-radiation`)
+
+Sunlight and heat radiation in an atmospheric column: Planck emission from the
+CODATA constants (Stefan–Boltzmann and both Wien constants reproduced),
+Rayleigh scattering of air (Bodhaine et al. 1999 Table 3 to its printed
+digits), the Sun's position and time-averaged insolation (2024 equinoxes and
+solstices within the hour, perihelion and aphelion distances), the U.S.
+Standard Atmosphere 1976, a longwave solver with exact angular convergence,
+and a two-stream shortwave solver with the adding method (closed forms match
+direct numerical solution to 10⁻¹⁰). The column driver gives heating rates
+that close the energy budget to rounding, the interface for the atmosphere
+core. Gas absorption from HITRAN comes next. Model card
+`docs/models/radiative-transfer.md`.
+
 Next: **M2b** rigid-body rotation (Euler's equations), and water follow-ups:
 transport properties (viscosity, thermal conductivity) and an ice-aware
 (ρ, u) equilibrium for freezing flow cells.
