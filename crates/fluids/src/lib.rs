@@ -16,7 +16,7 @@ pub mod riemann;
 pub mod solver;
 pub mod transport;
 
-pub use boussinesq::{Boussinesq, BoussinesqFluid, Side as BoussinesqSide, Thermal};
+pub use boussinesq::{Boussinesq, BoussinesqFluid, Side as BoussinesqSide, Smagorinsky, Thermal};
 pub use eos::{EquationOfState, IdealGas};
 pub use flux::Limiter;
 pub use grid::Grid;

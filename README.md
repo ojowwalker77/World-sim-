@@ -72,7 +72,9 @@ inertial oscillations with the exact period; Taylor–Green
 vortex at second order; Ghia cavity within 0.004 U;
 Rayleigh–Bénard onset at Ra 1708.1 (theory 1707.76); heated-cavity Nusselt
 numbers within 0.2 % of de Vahl Davis (1983). Model card:
-`docs/models/boussinesq-flow.md`.
+`docs/models/boussinesq-flow.md`. Sub-grid turbulence for large-eddy
+simulation: Smagorinsky–Lilly with C_s from the Kolmogorov constant
+(`docs/models/les-smagorinsky.md`).
 
 **M3b Ice and phase changes** (`worldsim-thermo::ice`, `::phase`)
 
