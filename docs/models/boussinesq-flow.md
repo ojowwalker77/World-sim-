@@ -40,6 +40,21 @@ The horizontal component of Ω stays constant, as is standard. It requires
 walls in y. Validity: north–south extent L ≪ a, so that βL ≪ f₀ away
 from the equator (Vallis 2017, §2.3.2).
 
+Salinity and equation of state (optional): Absolute Salinity S_A (mass
+fraction) is carried as a second active tracer, ∂S/∂t + ∇·(uS) = κ_S∇²S,
+with impermeable, salt-tight walls. The buoyancy term gβ(T − T₀) ẑ is then
+replaced by b ẑ with b = −g(ρ − ρ_ref)/ρ_ref from a pluggable equation of
+state (`BuoyancyModel`):
+- `LinearEquationOfState`: b = g[α(T − T₀) − β_S(S − S₀)] (Vallis 2017,
+  §1.6.1; Gill 1982, §3.7), coefficients of the real fluid at the reference
+  state (e.g. TEOS-10 α^Θ, β^Θ).
+- `Teos10Seawater`: in-situ TEOS-10 density from the 75-term expression
+  (Roquet et al. 2015, via `worldsim_thermo::seawater`, model card
+  `seawater-teos10.md`) with T read as Conservative Temperature and the
+  Boussinesq hydrostatic reference pressure p = p_atm + ρ_ref g (z_surface − z)
+  (Griffies, *Fundamentals of Ocean Climate Models*, Princeton (2004)). It
+  keeps thermobaricity and cabbeling.
+
 ## Sources
 - Oberbeck, *Ann. Phys.* 243, 271–292 (1879); Boussinesq, *Théorie
   analytique de la chaleur*, vol. 2 (1903). Validity analysis: Spiegel &
@@ -138,6 +153,11 @@ grid must resolve the boundary layers.
 | Rotation does no work (3-D, inviscid) | energy-neutral Coriolis | KE loss ∝ Δt³ (ratio > 6.5) | pass (7.98) |
 | Nonlinear Rossby wave on a β-plane, free-slip channel, 32×16–128×64, half a period | exact ψ = A sin(ly) cos(kx − ωt), ω = −βk/(k²+l²), flow speed = phase speed | order 1.85–2.3, fine-grid error < 2 % of A | pass (1.99, 2.00; 0.44 %) |
 | β-plane Coriolis does no work (3-D, inviscid, walls in y) | energy-neutral Coriolis | KE loss ∝ Δt³ (ratio > 6.5) | pass (7.91) |
+| Internal gravity wave, salt-stratified, linear EOS (TEOS-10 α, β at the surface), 16×8–64×32, ¾ period | exact standing mode, ω = N k/√(k²+m²), N² = gβ_S dS/dz | order 1.8–2.3, fine grid < 2.5 % of W | pass (1.98, 2.00; 1.8 %) |
+| Internal gravity wave 500 m deep, Θ-stratified, full TEOS-10 density | ω from N² = g α^Θ(p) dΘ/dz with in-situ α (surface α would miss by ~14 %) | order 1.7–2.4, fine grid < 2.5 % | pass (2.02, 2.20; 1.5 %) |
+| Density-compensated Θ and S_A layers | rest is exact | KE < 10⁻²⁸ | pass |
+| Salt conservation, closed box with diffusion; linear EOS with β_S = 0 vs built-in law | exact; same flow up to rounding | 10⁻¹³; 10⁻¹⁰ relative | pass |
+| TEOS-10 buoyancy vs `worldsim_thermo::seawater::buoyancy` | same formula | 10⁻¹⁵ | pass |
 | Taylor–Green vortex, 16²–64² | Taylor & Green (1937) exact | order 1.9–2.2 | pass (1.97, 1.99) |
 | Lid-driven cavity Re 100, 64² | Ghia, Ghia & Shin (1982) Table I | 0.005 U | pass (0.0038) |
 | Rayleigh–Bénard onset, rigid plates | Ra_c = 1707.762 (Reid & Harris 1958; Chandrasekhar 1961) | each grid 1 %, extrapolated 0.3 % | pass (1693.0, 1699.6 → 1708.1) |
@@ -146,8 +166,10 @@ grid must resolve the boundary layers.
 ## Known limitations
 - Cartesian box: f-plane or β-plane. Planet-scale flow needs spherical
   geometry (latitude–longitude or cubed-sphere grids), not yet built.
-- Constant properties; the equation of state is linearised in T only (no
-  salinity yet; seawater needs TEOS-10).
+- Constant transport properties (ν, κ, κ_S). Salt-tight walls only: no
+  surface fluxes (evaporation, precipitation, sea-ice brine) yet. The
+  TEOS-10 EOS is evaluated without range checks on the hot path (fit valid
+  0–42 g/kg, −5–40 °C, 0–100 MPa).
 - Uniform grids only: the fast Poisson solver needs constant spacing per
   direction (stretched grids would need multigrid).
 - Explicit diffusion: viscous-dominated flows on fine grids take many steps.
