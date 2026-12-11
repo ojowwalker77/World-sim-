@@ -119,3 +119,17 @@ crates/fluids      compressible Euler / Navier–Stokes finite-volume solver
 tools/             reference-data generators (test oracles, not dependencies)
 docs/              engineering rules, model-card template, determinism notes
 ```
+
+**M6a Solids and materials (linear part)**
+
+| Crate | What it does |
+| --- | --- |
+| `worldsim-solids` | Hooke's law for isotropic and crystal (cubic, trigonal, hexagonal, orthorhombic) solids, Voigt–Reuss–Hill averages and Christoffel wave speeds; finite elements (Q4/Q9, plane strain, plane stress, axisymmetric) for thermoelastic statics, transient heat conduction, explicit elastic waves and frictionless contact; measured data for quartz, calcite, forsterite, halite and Lac du Bonnet granite with sources. Model card: `docs/models/linear-elasticity.md`. |
+
+M6a gate: patch tests exact; Lamé, Kirsch, Timoshenko cantilever and the
+thermally loaded cylinder converge at the theoretical orders; Hertz
+indentation of granite matches theory to 0.2 % in force; standing P and S
+waves converge at O(h²) to the right speeds; insulated conduction conserves
+heat to 10⁻¹³; the forsterite polycrystal average reproduces the published
+aggregate moduli.
+
