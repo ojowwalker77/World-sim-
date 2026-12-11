@@ -1,8 +1,10 @@
 # Model card: incompressible Boussinesq flow
 
 ## Summary
-Incompressible Navier–Stokes equations with Oberbeck–Boussinesq buoyancy
-and heat transport, in a vertical 2-D plane (`worldsim_fluids::boussinesq`).
+Incompressible Navier–Stokes equations with Oberbeck–Boussinesq buoyancy,
+heat transport and planetary rotation, in 3-D (`worldsim_fluids::boussinesq`).
+Directions with a single periodic cell reduce it exactly to 2-D planes or
+1-D columns.
 It is the low-Mach-number model for slow flows of water and air (ocean
 circulation, convection, the lower atmosphere at small scales), where the
 compressible solver (`compressible-flow.md`) is both inaccurate (HLLC
@@ -11,12 +13,14 @@ dissipation ∝ 1/Ma) and slow (time step set by the sound speed).
 ## Governing equations
 ```
 ∇·u = 0
-∂u/∂t + ∇·(u⊗u) = −∇p'/ρ₀ + ν∇²u + gβ(T − T₀) ẑ
+∂u/∂t + ∇·(u⊗u) + 2Ω×u = −∇p'/ρ₀ + ν∇²u + gβ(T − T₀) ẑ + F
 ∂T/∂t + ∇·(uT)  = κ∇²T
 ```
 | Symbol | Meaning | SI unit |
 | --- | --- | --- |
-| u = (u, w) | velocity, z vertical (up) | m s⁻¹ |
+| u = (u, v, w) | velocity, z vertical (up) | m s⁻¹ |
+| Ω | angular velocity of the frame (planet: Ω_E (0, cos φ, sin φ) at latitude φ) | rad s⁻¹ |
+| F | constant body force per unit mass (e.g. large-scale pressure gradient) | m s⁻² |
 | p' | pressure deviation from hydrostatic reference | Pa |
 | ρ₀, T₀ | reference density and temperature | kg m⁻³, K |
 | ν | kinematic viscosity | m² s⁻¹ |
@@ -24,7 +28,9 @@ dissipation ∝ 1/Ma) and slow (time step set by the sound speed).
 | β | thermal expansion coefficient −(1/ρ)(∂ρ/∂T)_p | K⁻¹ |
 | g | gravitational acceleration (along −z) | m s⁻² |
 
-Dimensionless groups: Ra = gβΔT L³/(νκ), Pr = ν/κ, Re = UL/ν.
+Dimensionless groups: Ra = gβΔT L³/(νκ), Pr = ν/κ, Re = UL/ν, Rossby
+Ro = U/(fL) and Ekman E = ν/(fL²) with f = 2Ω·ẑ. The centrifugal
+acceleration is absorbed into effective gravity (Vallis 2017, §2.1).
 
 ## Sources
 - Oberbeck, *Ann. Phys.* 243, 271–292 (1879); Boussinesq, *Théorie
@@ -34,6 +40,14 @@ Dimensionless groups: Ra = gβΔT L³/(νκ), Pr = ν/κ, Re = UL/ν.
   doi:10.1016/0017-9310(76)90168-X.
 - Staggered (MAC) grid: Harlow & Welch, *Phys. Fluids* 8, 2182–2189 (1965),
   doi:10.1063/1.1761178.
+- Rotating-frame equations, Ekman layer, inertial oscillations: Vallis,
+  *Atmospheric and Oceanic Fluid Dynamics*, 2nd ed., CUP (2017), §§2.1–2.2,
+  5.7; Ekman, *Ark. Mat. Astron. Fys.* 2(11), 1–52 (1905).
+- Energy-neutral Coriolis averaging on the C grid: Arakawa & Lamb,
+  *Methods Comput. Phys.* 17, 173–265 (1977),
+  doi:10.1016/B978-0-12-460817-7.50009-4.
+- ABC (Beltrami) flow: Dombre et al., *J. Fluid Mech.* 167, 353–391 (1986),
+  doi:10.1017/S0022112086002859.
 - Conservative central differences: Morinishi, Lund, Vasilyev & Moin,
   *J. Comput. Phys.* 143, 90–124 (1998), doi:10.1006/jcph.1998.5962.
 - Projection method: Chorin, *Math. Comp.* 22, 745–762 (1968),
@@ -63,24 +77,32 @@ No tuned coefficients.
   convection needs the anelastic or compressible equations), negligible
   viscous heating and pressure work (Gray & Giorgini 1976).
 - Properties ν, κ, β are constant at the reference state.
-- Laminar or fully resolved flow; no turbulence model.
-- 2-D vertical plane; no rotation (Coriolis) yet.
+- Laminar or fully resolved flow; no turbulence model. Planetary-scale
+  ocean and atmosphere flows are not resolved at molecular viscosity:
+  a sub-grid model is a separate, future model card.
+- Rotation: full Coriolis vector (no traditional approximation), constant
+  Ω (f-plane); the β effect (Ω varying with latitude) and spherical
+  geometry are not modelled yet.
 
 ## Conserved quantities
 - ∇·u = 0 to rounding after every stage (measured < 10⁻¹¹ s⁻¹).
-- Momentum (periodic) and heat (periodic or adiabatic walls): exact to
-  rounding.
+- Momentum (periodic, no rotation) and heat (periodic or adiabatic walls):
+  exact to rounding.
+- The discrete Coriolis force does no work: with rotation the kinetic
+  energy loss is still only the Δt³ time-integration damping (measured
+  ratio 7.98 per Δt halving).
 - Kinetic energy without viscosity: conserved by the spatial scheme; the
   only loss is SSP-RK3's (ωΔt)⁴/24 damping per step (measured 1.3·10⁻⁶ over
   two time units at CFL 0.4, falling as Δt³).
 
 ## Numerical method
-Staggered MAC grid, second-order central differences in divergence form,
+Staggered MAC grid in 3-D, second-order central differences in divergence form,
 SSP-RK3 in time with an exact projection after each stage (dense
 DCT/Fourier diagonalisation of the discrete Laplacian, O(n³) per solve).
-Walls: no-slip with tangential velocity, isothermal or adiabatic; or
-periodic. Time step:
-Δt = CFL · min(1/max(|u|/Δx + |w|/Δz), 1/(2 max(ν, κ)(Δx⁻² + Δz⁻²))).
+Coriolis terms use four-point averages of the other components (C grid).
+Walls: no-slip (optionally moving) or free-slip, isothermal or adiabatic;
+or periodic. Time step:
+Δt = CFL / max(Σ_d |u_d|/Δx_d + |2Ω|, 2 max(ν, κ) Σ_d Δx_d⁻²).
 Central differencing of advection is non-dissipative: the cell Péclet and
 Reynolds numbers must stay order one or the solution oscillates, so the
 grid must resolve the boundary layers.
@@ -91,16 +113,20 @@ grid must resolve the boundary layers.
 | Projection removes divergence (periodic, walls, mixed) | exact | 10⁻¹² | pass |
 | Poisson solver inverts the discrete Laplacian | exact | 10⁻¹² rel. | pass |
 | Inviscid periodic flow: momentum, heat, energy | exact / Δt³ | 10⁻¹², 10⁻¹³, < 10⁻⁴ and ratio > 6 per halving | pass (ratio 7.96) |
+| ABC Beltrami flow, 3-D, 8³–32³ | exact e^{−νt} decay | order 1.85–2.3 | pass (1.89, 1.97) |
+| Inertial oscillation, one period | u = U cos ft, v = −U sin ft | order 2.8–3.3 in Δt | pass (2.98, 3.00) |
+| Ekman spiral, no-slip bottom, free-slip lid at 5δ | exact finite-depth Ekman solution (checked against the classical spiral) | order 1.8–2.3 | pass (1.89, 1.95) |
+| Rotation does no work (3-D, inviscid) | energy-neutral Coriolis | KE loss ∝ Δt³ (ratio > 6.5) | pass (7.98) |
 | Taylor–Green vortex, 16²–64² | Taylor & Green (1937) exact | order 1.9–2.2 | pass (1.97, 1.99) |
 | Lid-driven cavity Re 100, 64² | Ghia, Ghia & Shin (1982) Table I | 0.005 U | pass (0.0038) |
 | Rayleigh–Bénard onset, rigid plates | Ra_c = 1707.762 (Reid & Harris 1958; Chandrasekhar 1961) | each grid 1 %, extrapolated 0.3 % | pass (1693.0, 1699.6 → 1708.1) |
 | Heated square cavity, Pr 0.71, Ra 10³/10⁴/10⁵ | de Vahl Davis (1983), Nu 1.118/2.243/4.519 | fine grid 3 %, extrapolated 0.5 % | pass (1.1176, 2.2392, 4.5112) |
 
 ## Known limitations
-- 2-D only; 3-D with rotation (f-plane or β-plane Coriolis) is the next
-  step towards ocean and atmosphere dynamics.
+- Cartesian box with constant Ω (f-plane); β-plane and spherical
+  geometry come next for basin- and planet-scale flow.
 - Constant properties; the equation of state is linearised in T only (no
   salinity yet; seawater needs TEOS-10).
-- Uniform grids; the dense-transform Poisson solver is O(n³) and will be
-  replaced by FFT or multigrid for large grids.
+- Uniform grids; the dense-transform Poisson solver is O(n⁴) in 3-D and
+  will be replaced by FFT or multigrid for large grids.
 - Explicit diffusion: viscous-dominated flows on fine grids take many steps.

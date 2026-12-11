@@ -1,10 +1,10 @@
 //! Incompressible Navier–Stokes with the Oberbeck–Boussinesq buoyancy
-//! approximation, in a vertical 2-D plane (x horizontal, z up).
+//! approximation and planetary rotation, in 3-D (x, y horizontal, z up).
 //!
 //! ```text
 //! ∇·u = 0
-//! ∂u/∂t + ∇·(u⊗u) = −∇p/ρ₀ + ν∇²u + gβ(T − T₀) ẑ
-//! ∂T/∂t + ∇·(uT)  = κ∇²T
+//! ∂u/∂t + ∇·(u⊗u) + 2Ω×u = −∇p/ρ₀ + ν∇²u + gβ(T − T₀) ẑ + F
+//! ∂T/∂t + ∇·(uT)          = κ∇²T
 //! ```
 //!
 //! This is the low-Mach-number limit of the compressible equations for
@@ -14,30 +14,42 @@
 //! 545–551 (1976), doi:10.1016/0017-9310(76)90168-X). Sound waves are
 //! filtered out, so the time step is set by the flow speed instead of the
 //! sound speed: the standard dynamical core for ocean and shallow
-//! atmospheric convection.
+//! atmospheric flow. 2Ω×u is the Coriolis acceleration in a frame rotating
+//! with angular velocity Ω (the centrifugal term is absorbed into gravity);
+//! F is a constant body force per unit mass, for example a large-scale
+//! pressure gradient that drives the flow.
 //!
 //! Discretisation: staggered marker-and-cell grid (Harlow & Welch, Phys.
 //! Fluids 8, 2182–2189 (1965), doi:10.1063/1.1761178) with second-order
 //! central differences in divergence form, which conserves momentum and,
 //! for divergence-free fields, kinetic energy in the absence of viscosity
 //! (Morinishi, Lund, Vasilyev & Moin, J. Comput. Phys. 143, 90–124 (1998),
-//! doi:10.1006/jcph.1998.5962). Time: SSP-RK3 (Shu & Osher 1988) with an
-//! exact projection onto divergence-free fields after every stage (Chorin,
-//! Math. Comp. 22, 745–762 (1968), doi:10.1090/S0025-5718-1968-0242392-2),
-//! which keeps the velocity at the Runge–Kutta order for steady boundary
-//! data (Sanderse & Koren, J. Comput. Phys. 231, 3041–3063 (2012),
-//! doi:10.1016/j.jcp.2011.11.028).
+//! doi:10.1006/jcph.1998.5962). Coriolis terms use the four-point average
+//! of the other velocity component, as on the Arakawa C grid; the averaging
+//! is symmetric, so the discrete Coriolis force does no work (Arakawa &
+//! Lamb, Methods Comput. Phys. 17, 173–265 (1977),
+//! doi:10.1016/B978-0-12-460817-7.50009-4). Time: SSP-RK3 (Shu & Osher
+//! 1988) with an exact projection onto divergence-free fields after every
+//! stage (Chorin, Math. Comp. 22, 745–762 (1968),
+//! doi:10.1090/S0025-5718-1968-0242392-2), which keeps the velocity at the
+//! Runge–Kutta order for steady boundary data (Sanderse & Koren, J. Comput.
+//! Phys. 231, 3041–3063 (2012), doi:10.1016/j.jcp.2011.11.028).
+//!
+//! A direction with a single, periodic cell is inactive: the flow is then
+//! independent of that coordinate (2-D or 1-D), while all three velocity
+//! components are kept, so rotating 2-D and single-column problems are
+//! exact reductions of the 3-D equations.
 //!
 //! Model card: `docs/models/boussinesq-flow.md`.
 
-use crate::poisson::{Poisson2d, PoissonBc};
+use crate::poisson::{Poisson, PoissonBc};
 use worldsim_units::prelude::*;
 use worldsim_units::si::{time::second, velocity::meter_per_second};
 
 /// Thermal condition of a wall.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Thermal {
-    /// Fixed temperature (isothermal wall), K.
+    /// Fixed temperature (isothermal wall).
     Fixed(ThermodynamicTemperature),
     /// No heat flux.
     Adiabatic,
@@ -48,21 +60,35 @@ pub enum Thermal {
 pub enum Side {
     /// Periodic; must be set on both sides of a direction.
     Periodic,
-    /// Impermeable no-slip wall sliding tangentially at `velocity`.
-    Wall {
-        /// Tangential wall velocity (along the wall).
-        velocity: Velocity,
+    /// Impermeable no-slip wall moving with `velocity` (the component
+    /// normal to the wall is ignored).
+    NoSlip {
+        /// Wall velocity.
+        velocity: [Velocity; 3],
+        /// Thermal condition.
+        thermal: Thermal,
+    },
+    /// Impermeable wall with zero tangential stress (free surface under
+    /// the rigid-lid approximation, or symmetry plane).
+    FreeSlip {
         /// Thermal condition.
         thermal: Thermal,
     },
 }
 
 impl Side {
-    /// A wall at rest.
+    /// A no-slip wall at rest.
     pub fn wall(thermal: Thermal) -> Self {
-        Side::Wall {
-            velocity: Velocity::new::<meter_per_second>(0.0),
+        Side::NoSlip {
+            velocity: [Velocity::new::<meter_per_second>(0.0); 3],
             thermal,
+        }
+    }
+
+    fn thermal(&self) -> Option<Thermal> {
+        match self {
+            Side::Periodic => None,
+            Side::NoSlip { thermal, .. } | Side::FreeSlip { thermal } => Some(*thermal),
         }
     }
 }
@@ -102,78 +128,81 @@ impl BoussinesqFluid {
     }
 }
 
-/// Boussinesq flow solver on an `nx × nz` staggered grid.
+/// Boussinesq flow solver on an `nx × ny × nz` staggered grid.
 ///
-/// Storage: every field is padded by one ghost layer, index (i, j) with
-/// cells i = 1..=nx, j = 1..=nz. `u(i, j)` lives on the right face of cell
-/// (i, j), `w(i, j)` on its top face, `T(i, j)` at its centre.
-pub struct Boussinesq2d {
-    nx: usize,
-    nz: usize,
-    dx: f64,
-    dz: f64,
-    sides: [[Side; 2]; 2],
+/// Storage: every field is padded by one ghost layer, cells (i, j, k) with
+/// i = 1..=nx etc. Velocity component c of cell (i, j, k) lives on the
+/// cell's upper face in direction c; temperature at the centre.
+pub struct Boussinesq {
+    n: [usize; 3],
+    h: [f64; 3],
+    stride: [usize; 3],
+    sides: [[Side; 2]; 3],
     fluid: BoussinesqFluid,
+    /// 2Ω, s⁻¹.
+    two_omega: [f64; 3],
+    /// Body force per unit mass, m s⁻².
+    force: [f64; 3],
     cfl: f64,
     t: f64,
-    u: Vec<f64>,
-    w: Vec<f64>,
+    vel: [Vec<f64>; 3],
     temp: Vec<f64>,
-    u0: Vec<f64>,
-    w0: Vec<f64>,
+    vel0: [Vec<f64>; 3],
     temp0: Vec<f64>,
-    ru: Vec<f64>,
-    rw: Vec<f64>,
-    rt: Vec<f64>,
+    rvel: [Vec<f64>; 3],
+    rtemp: Vec<f64>,
     div: Vec<f64>,
     phi: Vec<f64>,
-    poisson: Poisson2d,
+    poisson: Poisson,
 }
 
-impl Boussinesq2d {
-    /// Domain [0, lx] × [0, lz] with `n = [nx, nz]` cells and boundary
-    /// conditions `sides = [[left, right], [bottom, top]]`.
+impl Boussinesq {
+    /// Domain [0, L_x] × [0, L_y] × [0, L_z] with `n` cells and conditions
+    /// `sides[d] = [lower, upper]`. A direction with one cell must be
+    /// periodic.
     pub fn new(
-        n: [usize; 2],
-        size: [Length; 2],
-        sides: [[Side; 2]; 2],
+        n: [usize; 3],
+        size: [Length; 3],
+        sides: [[Side; 2]; 3],
         fluid: BoussinesqFluid,
     ) -> Self {
-        let [nx, nz] = n;
-        assert!(nx >= 2 && nz >= 2);
-        let bc = [0, 1].map(|d| {
+        let bc = [0, 1, 2].map(|d| {
             let p = sides[d].map(|s| s == Side::Periodic);
             assert!(p[0] == p[1], "direction {d}: periodic on one side only");
+            assert!(
+                n[d] >= 2 || p[0],
+                "direction {d}: a single cell must be periodic"
+            );
             if p[0] {
                 PoissonBc::Periodic
             } else {
                 PoissonBc::Neumann
             }
         });
-        let (dx, dz) = (size[0].value / nx as f64, size[1].value / nz as f64);
-        let len = (nx + 2) * (nz + 2);
-        let zeros = vec![0.0; len];
+        let h = [0, 1, 2].map(|d| size[d].value / n[d] as f64);
+        let stride = [1, n[0] + 2, (n[0] + 2) * (n[1] + 2)];
+        let len = (n[0] + 2) * (n[1] + 2) * (n[2] + 2);
+        let z = || vec![0.0; len];
+        let cells = n[0] * n[1] * n[2];
         Self {
-            nx,
-            nz,
-            dx,
-            dz,
+            n,
+            h,
+            stride,
             sides,
             fluid,
+            two_omega: [0.0; 3],
+            force: [0.0; 3],
             cfl: 0.5,
             t: 0.0,
-            u: zeros.clone(),
-            w: zeros.clone(),
+            vel: [z(), z(), z()],
             temp: vec![fluid.t_ref; len],
-            u0: zeros.clone(),
-            w0: zeros.clone(),
-            temp0: zeros.clone(),
-            ru: zeros.clone(),
-            rw: zeros.clone(),
-            rt: zeros,
-            div: vec![0.0; nx * nz],
-            phi: vec![0.0; nx * nz],
-            poisson: Poisson2d::new(nx, nz, dx, dz, bc),
+            vel0: [z(), z(), z()],
+            temp0: z(),
+            rvel: [z(), z(), z()],
+            rtemp: z(),
+            div: vec![0.0; cells],
+            phi: vec![0.0; cells],
+            poisson: Poisson::new(n, h, bc),
         }
     }
 
@@ -184,41 +213,67 @@ impl Boussinesq2d {
         self
     }
 
-    #[inline]
-    fn id(&self, i: usize, j: usize) -> usize {
-        j * (self.nx + 2) + i
+    /// Sets the angular velocity Ω of the frame. On a planet at latitude φ
+    /// with x east, y north, z up: Ω = Ω_E (0, cos φ, sin φ), and the
+    /// Coriolis parameter is f = 2Ω_E sin φ (Vallis, *Atmospheric and
+    /// Oceanic Fluid Dynamics*, 2nd ed., CUP (2017), §2.2).
+    pub fn with_rotation(mut self, omega: [AngularVelocity; 3]) -> Self {
+        self.two_omega = omega.map(|o| 2.0 * o.value);
+        self
+    }
+
+    /// Sets a constant body force per unit mass.
+    pub fn with_body_force(mut self, f: [Acceleration; 3]) -> Self {
+        self.force = f.map(|a| a.value);
+        self
     }
 
     fn periodic(&self, d: usize) -> bool {
         self.sides[d][0] == Side::Periodic
     }
 
-    /// Range of interior u faces in x.
-    fn u_range(&self) -> std::ops::RangeInclusive<usize> {
-        1..=if self.periodic(0) {
-            self.nx
+    /// Storage index of padded cell (i, j, k).
+    #[inline]
+    fn id(&self, p: [usize; 3]) -> usize {
+        p[0] + self.stride[1] * p[1] + self.stride[2] * p[2]
+    }
+
+    /// Range of interior faces of velocity component `c` along direction `d`.
+    fn range(&self, c: usize, d: usize) -> std::ops::RangeInclusive<usize> {
+        if c == d && !self.periodic(d) {
+            1..=self.n[d] - 1
         } else {
-            self.nx - 1
+            1..=self.n[d]
         }
     }
 
-    /// Range of interior w faces in z.
-    fn w_range(&self) -> std::ops::RangeInclusive<usize> {
-        1..=if self.periodic(1) {
-            self.nz
-        } else {
-            self.nz - 1
+    /// Calls `f` with the storage index of every interior face of velocity
+    /// component `c` (or every cell if `c` is 3).
+    fn for_each(&self, c: usize, mut f: impl FnMut(usize)) {
+        let r = |d: usize| {
+            if c < 3 {
+                self.range(c, d)
+            } else {
+                1..=self.n[d]
+            }
+        };
+        for k in r(2) {
+            for j in r(1) {
+                for i in r(0) {
+                    f(self.id([i, j, k]));
+                }
+            }
         }
     }
 
     /// Number of cells.
-    pub fn cells(&self) -> [usize; 2] {
-        [self.nx, self.nz]
+    pub fn cells(&self) -> [usize; 3] {
+        self.n
     }
 
-    /// Cell widths (Δx, Δz), m.
-    pub fn spacing_si(&self) -> [f64; 2] {
-        [self.dx, self.dz]
+    /// Cell widths, m.
+    pub fn spacing_si(&self) -> [f64; 3] {
+        self.h
     }
 
     /// Current time.
@@ -226,135 +281,103 @@ impl Boussinesq2d {
         Time::new::<second>(self.t)
     }
 
-    /// Sets velocity and temperature from functions of position (m), in
-    /// m s⁻¹ and K: `u` is sampled on x-faces, `w` on z-faces, `temp` at
-    /// cell centres. The velocity is then projected onto the discretely
-    /// divergence-free fields.
+    /// Sets velocity (m s⁻¹) and temperature (K) from functions of position
+    /// (m). Component c of `vel` is sampled at the centres of the c-faces,
+    /// `temp` at cell centres. The velocity is then projected onto the
+    /// discretely divergence-free fields.
     pub fn initialize(
         &mut self,
-        u: impl Fn(f64, f64) -> f64,
-        w: impl Fn(f64, f64) -> f64,
-        temp: impl Fn(f64, f64) -> f64,
+        vel: impl Fn([f64; 3]) -> [f64; 3],
+        temp: impl Fn([f64; 3]) -> f64,
     ) {
-        let (dx, dz) = (self.dx, self.dz);
-        for j in 1..=self.nz {
-            for i in 1..=self.nx {
-                let (xc, zc) = ((i as f64 - 0.5) * dx, (j as f64 - 0.5) * dz);
-                let k = self.id(i, j);
-                self.temp[k] = temp(xc, zc);
-                self.u[k] = u(i as f64 * dx, zc);
-                self.w[k] = w(xc, j as f64 * dz);
+        for k in 1..=self.n[2] {
+            for j in 1..=self.n[1] {
+                for i in 1..=self.n[0] {
+                    let p = [i, j, k];
+                    let centre = [0, 1, 2].map(|d| (p[d] as f64 - 0.5) * self.h[d]);
+                    let idx = self.id(p);
+                    self.temp[idx] = temp(centre);
+                    for c in 0..3 {
+                        let mut x = centre;
+                        x[c] += 0.5 * self.h[c];
+                        self.vel[c][idx] = vel(x)[c];
+                    }
+                }
             }
         }
-        self.zero_boundary_faces();
         self.fill_ghosts();
         self.project();
         self.fill_ghosts();
     }
 
-    /// Normal velocity on wall faces is zero.
-    fn zero_boundary_faces(&mut self) {
-        let (nx, nz) = (self.nx, self.nz);
-        if !self.periodic(0) {
-            for j in 0..nz + 2 {
-                let (a, b) = (self.id(0, j), self.id(nx, j));
-                self.u[a] = 0.0;
-                self.u[b] = 0.0;
-            }
-        }
-        if !self.periodic(1) {
-            for i in 0..nx + 2 {
-                let (a, b) = (self.id(i, 0), self.id(i, nz));
-                self.w[a] = 0.0;
-                self.w[b] = 0.0;
-            }
-        }
-    }
-
-    /// Fills ghost values from the boundary conditions.
+    /// Fills ghost values (and wall-normal boundary faces) from the
+    /// boundary conditions. Directions are swept twice so that edge and
+    /// corner ghosts are consistent.
     fn fill_ghosts(&mut self) {
-        // x, then z, then x again so that corners are consistent.
-        self.fill_x();
-        self.fill_z();
-        self.fill_x();
+        for _ in 0..2 {
+            for d in 0..3 {
+                self.fill_dir(d);
+            }
+        }
     }
 
-    fn fill_x(&mut self) {
-        let (nx, nz) = (self.nx, self.nz);
-        for j in 0..nz + 2 {
-            let (g0, i1, in_, g1) = (
-                self.id(0, j),
-                self.id(1, j),
-                self.id(nx, j),
-                self.id(nx + 1, j),
-            );
-            match (self.sides[0][0], self.sides[0][1]) {
-                (Side::Periodic, _) => {
-                    for f in [&mut self.u, &mut self.w, &mut self.temp] {
-                        f[g0] = f[in_];
+    fn fill_dir(&mut self, d: usize) {
+        let n = self.n;
+        let (e1, e2) = ((d + 1) % 3, (d + 2) % 3);
+        let s = self.stride[d];
+        let nd = n[d];
+        for b in 0..n[e2] + 2 {
+            for a in 0..n[e1] + 2 {
+                let mut p = [0; 3];
+                p[e1] = a;
+                p[e2] = b;
+                let base = self.id(p);
+                let (g0, i1, ind, g1) = (base, base + s, base + nd * s, base + (nd + 1) * s);
+                if self.periodic(d) {
+                    let [v0, v1, v2] = &mut self.vel;
+                    for f in [v0, v1, v2, &mut self.temp] {
+                        f[g0] = f[ind];
                         f[g1] = f[i1];
                     }
+                    continue;
                 }
-                (l, r) => {
-                    self.u[g0] = 0.0;
-                    self.u[in_] = 0.0;
-                    self.u[g1] = 0.0;
-                    for (s, g, inner) in [(l, g0, i1), (r, g1, in_)] {
-                        if let Side::Wall { velocity, thermal } = s {
-                            self.w[g] = 2.0 * velocity.value - self.w[inner];
-                            self.temp[g] = match thermal {
-                                Thermal::Fixed(tw) => 2.0 * tw.value - self.temp[inner],
-                                Thermal::Adiabatic => self.temp[inner],
-                            };
-                        }
+                // Normal velocity: zero on both boundary faces and beyond.
+                self.vel[d][g0] = 0.0;
+                self.vel[d][ind] = 0.0;
+                self.vel[d][g1] = 0.0;
+                for (side, g, inner) in [(self.sides[d][0], g0, i1), (self.sides[d][1], g1, ind)] {
+                    for c in (0..3).filter(|&c| c != d) {
+                        self.vel[c][g] = match side {
+                            Side::NoSlip { velocity, .. } => {
+                                2.0 * velocity[c].value - self.vel[c][inner]
+                            }
+                            _ => self.vel[c][inner],
+                        };
                     }
+                    self.temp[g] = match side.thermal() {
+                        Some(Thermal::Fixed(tw)) => 2.0 * tw.value - self.temp[inner],
+                        _ => self.temp[inner],
+                    };
                 }
             }
         }
     }
 
-    fn fill_z(&mut self) {
-        let (nx, nz) = (self.nx, self.nz);
-        for i in 0..nx + 2 {
-            let (g0, j1, jn, g1) = (
-                self.id(i, 0),
-                self.id(i, 1),
-                self.id(i, nz),
-                self.id(i, nz + 1),
-            );
-            match (self.sides[1][0], self.sides[1][1]) {
-                (Side::Periodic, _) => {
-                    for f in [&mut self.u, &mut self.w, &mut self.temp] {
-                        f[g0] = f[jn];
-                        f[g1] = f[j1];
-                    }
-                }
-                (b, t) => {
-                    self.w[g0] = 0.0;
-                    self.w[jn] = 0.0;
-                    self.w[g1] = 0.0;
-                    for (s, g, inner) in [(b, g0, j1), (t, g1, jn)] {
-                        if let Side::Wall { velocity, thermal } = s {
-                            self.u[g] = 2.0 * velocity.value - self.u[inner];
-                            self.temp[g] = match thermal {
-                                Thermal::Fixed(tw) => 2.0 * tw.value - self.temp[inner],
-                                Thermal::Adiabatic => self.temp[inner],
-                            };
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    /// Discrete divergence of every cell, s⁻¹, stored in `self.div`.
+    /// Discrete divergence of every cell, s⁻¹, into `self.div` (x fastest).
     fn divergence(&mut self) {
-        let (nx, nz) = (self.nx, self.nz);
-        for j in 1..=nz {
-            for i in 1..=nx {
-                let k = self.id(i, j);
-                self.div[(j - 1) * nx + (i - 1)] = (self.u[k] - self.u[k - 1]) / self.dx
-                    + (self.w[k] - self.w[k - (nx + 2)]) / self.dz;
+        let n = self.n;
+        let mut m = 0;
+        for k in 1..=n[2] {
+            for j in 1..=n[1] {
+                for i in 1..=n[0] {
+                    let idx = self.id([i, j, k]);
+                    let mut dv = 0.0;
+                    for c in 0..3 {
+                        dv += (self.vel[c][idx] - self.vel[c][idx - self.stride[c]]) / self.h[c];
+                    }
+                    self.div[m] = dv;
+                    m += 1;
+                }
             }
         }
     }
@@ -365,7 +388,7 @@ impl Boussinesq2d {
         self.div.iter().fold(0.0, |m, v| m.max(v.abs()))
     }
 
-    /// Projects (u, w) onto discretely divergence-free fields:
+    /// Projects the velocity onto discretely divergence-free fields:
     /// solve L φ = D u, then u ← u − G φ (Chorin 1968).
     fn project(&mut self) {
         self.divergence();
@@ -373,124 +396,135 @@ impl Boussinesq2d {
         let mean = self.div.iter().sum::<f64>() / self.div.len() as f64;
         self.div.iter_mut().for_each(|v| *v -= mean);
         self.poisson.solve(&self.div, &mut self.phi);
-        let (nx, nz) = (self.nx, self.nz);
-        let phi = |i: usize, j: usize| -> f64 {
-            let i = if i > nx { i - nx } else { i };
-            let j = if j > nz { j - nz } else { j };
-            self.phi[(j - 1) * nx + (i - 1)]
+        let n = self.n;
+        let phi = |p: [usize; 3]| -> f64 {
+            let q = [0, 1, 2].map(|d| if p[d] > n[d] { p[d] - n[d] } else { p[d] });
+            self.phi[(q[0] - 1) + n[0] * ((q[1] - 1) + n[1] * (q[2] - 1))]
         };
-        for j in 1..=nz {
-            for i in self.u_range() {
-                let k = self.id(i, j);
-                self.u[k] -= (phi(i + 1, j) - phi(i, j)) / self.dx;
+        let mut corr = [Vec::new(), Vec::new(), Vec::new()];
+        for c in 0..3 {
+            for k in self.range(c, 2) {
+                for j in self.range(c, 1) {
+                    for i in self.range(c, 0) {
+                        let p = [i, j, k];
+                        let mut q = p;
+                        q[c] += 1;
+                        corr[c].push((self.id(p), (phi(q) - phi(p)) / self.h[c]));
+                    }
+                }
             }
         }
-        for j in self.w_range() {
-            for i in 1..=nx {
-                let k = self.id(i, j);
-                self.w[k] -= (phi(i, j + 1) - phi(i, j)) / self.dz;
+        for c in 0..3 {
+            for &(idx, g) in &corr[c] {
+                self.vel[c][idx] -= g;
             }
         }
     }
 
-    /// Right-hand sides of the momentum (without pressure) and temperature
-    /// equations from the current fields (ghosts filled).
+    /// Right-hand sides of momentum (without pressure) and temperature.
     fn evaluate_rhs(&mut self) {
-        let (nx, nz, dx, dz) = (self.nx, self.nz, self.dx, self.dz);
-        let s = nx + 2;
         let f = self.fluid;
-        let (u, w, t) = (&self.u, &self.w, &self.temp);
-        let (idx2, idz2) = (1.0 / (dx * dx), 1.0 / (dz * dz));
-        for j in 1..=nz {
-            for i in self.u_range() {
-                let k = j * s + i;
-                let ue = 0.5 * (u[k] + u[k + 1]);
-                let uw = 0.5 * (u[k - 1] + u[k]);
-                let un = 0.5 * (u[k] + u[k + s]);
-                let wn = 0.5 * (w[k] + w[k + 1]);
-                let us = 0.5 * (u[k - s] + u[k]);
-                let ws = 0.5 * (w[k - s] + w[k - s + 1]);
-                let adv = (ue * ue - uw * uw) / dx + (wn * un - ws * us) / dz;
-                let lap = (u[k + 1] - 2.0 * u[k] + u[k - 1]) * idx2
-                    + (u[k + s] - 2.0 * u[k] + u[k - s]) * idz2;
-                self.ru[k] = -adv + f.nu * lap;
-            }
+        let s = self.stride;
+        let h = self.h;
+        let active = [0, 1, 2].map(|d| self.n[d] > 1);
+        for c in 0..3 {
+            let mut out = std::mem::take(&mut self.rvel[c]);
+            let v = &self.vel;
+            let t = &self.temp;
+            self.for_each(c, |k| {
+                let uc = &v[c];
+                let mut adv = 0.0;
+                let mut lap = 0.0;
+                for d in (0..3).filter(|&d| active[d]) {
+                    if d == c {
+                        let hi = 0.5 * (uc[k] + uc[k + s[c]]);
+                        let lo = 0.5 * (uc[k - s[c]] + uc[k]);
+                        adv += (hi * hi - lo * lo) / h[c];
+                    } else {
+                        let ud = &v[d];
+                        let hi = 0.5 * (ud[k] + ud[k + s[c]]) * 0.5 * (uc[k] + uc[k + s[d]]);
+                        let lo = 0.5
+                            * (ud[k - s[d]] + ud[k - s[d] + s[c]])
+                            * 0.5
+                            * (uc[k - s[d]] + uc[k]);
+                        adv += (hi - lo) / h[d];
+                    }
+                    lap += (uc[k + s[d]] - 2.0 * uc[k] + uc[k - s[d]]) / (h[d] * h[d]);
+                }
+                // −(2Ω × u)_c with u_b averaged from its four nearest faces.
+                let avg = |b: usize| {
+                    0.25 * (v[b][k] + v[b][k + s[c]] + v[b][k - s[b]] + v[b][k - s[b] + s[c]])
+                };
+                let (a1, a2) = ((c + 1) % 3, (c + 2) % 3);
+                let to = self.two_omega;
+                let cor = to[a1] * avg(a2) - to[a2] * avg(a1);
+                let mut r = -adv + f.nu * lap - cor + self.force[c];
+                if c == 2 {
+                    r += f.g * f.beta * (0.5 * (t[k] + t[k + s[2]]) - f.t_ref);
+                }
+                out[k] = r;
+            });
+            self.rvel[c] = out;
         }
-        for j in self.w_range() {
-            for i in 1..=nx {
-                let k = j * s + i;
-                let we = 0.5 * (w[k] + w[k + 1]);
-                let ue = 0.5 * (u[k] + u[k + s]);
-                let ww = 0.5 * (w[k - 1] + w[k]);
-                let uw = 0.5 * (u[k - 1] + u[k - 1 + s]);
-                let wn = 0.5 * (w[k] + w[k + s]);
-                let ws = 0.5 * (w[k - s] + w[k]);
-                let adv = (ue * we - uw * ww) / dx + (wn * wn - ws * ws) / dz;
-                let lap = (w[k + 1] - 2.0 * w[k] + w[k - 1]) * idx2
-                    + (w[k + s] - 2.0 * w[k] + w[k - s]) * idz2;
-                let buoy = f.g * f.beta * (0.5 * (t[k] + t[k + s]) - f.t_ref);
-                self.rw[k] = -adv + f.nu * lap + buoy;
+        let mut out = std::mem::take(&mut self.rtemp);
+        let (v, t) = (&self.vel, &self.temp);
+        self.for_each(3, |k| {
+            let mut r = 0.0;
+            for d in (0..3).filter(|&d| active[d]) {
+                let hi = v[d][k] * 0.5 * (t[k] + t[k + s[d]]);
+                let lo = v[d][k - s[d]] * 0.5 * (t[k - s[d]] + t[k]);
+                r += -(hi - lo) / h[d]
+                    + f.kappa * (t[k + s[d]] - 2.0 * t[k] + t[k - s[d]]) / (h[d] * h[d]);
             }
-        }
-        for j in 1..=nz {
-            for i in 1..=nx {
-                let k = j * s + i;
-                let fe = u[k] * 0.5 * (t[k] + t[k + 1]);
-                let fw = u[k - 1] * 0.5 * (t[k - 1] + t[k]);
-                let fnn = w[k] * 0.5 * (t[k] + t[k + s]);
-                let fs = w[k - s] * 0.5 * (t[k - s] + t[k]);
-                let lap = (t[k + 1] - 2.0 * t[k] + t[k - 1]) * idx2
-                    + (t[k + s] - 2.0 * t[k] + t[k - s]) * idz2;
-                self.rt[k] = -(fe - fw) / dx - (fnn - fs) / dz + f.kappa * lap;
-            }
-        }
+            out[k] = r;
+        });
+        self.rtemp = out;
     }
 
-    /// Largest stable step: Δt = CFL · min(1/max(|u|/Δx + |w|/Δz),
-    /// 1/(2 max(ν, κ)(1/Δx² + 1/Δz²))). SSP-RK3 is stable for central
-    /// advection up to a Courant number √3 and for diffusion up to about
-    /// 2.5 (Gottlieb, Shu & Tadmor 2001), so CFL ≤ 1 is safe.
+    /// Largest stable step: Δt = CFL / max(Σ_d |u_d|/Δx_d + |2Ω|,
+    /// 2 max(ν, κ) Σ_d Δx_d⁻²), over active directions. SSP-RK3 is stable
+    /// for central advection and rotation up to √3 on the imaginary axis
+    /// and for diffusion up to about 2.5 on the real axis (Gottlieb, Shu &
+    /// Tadmor 2001), so CFL ≤ 1 is safe.
     pub fn stable_time_step(&self) -> Time {
+        let active: Vec<usize> = (0..3).filter(|&d| self.n[d] > 1).collect();
+        let rot = self.two_omega.iter().map(|o| o * o).sum::<f64>().sqrt();
         let mut adv: f64 = 0.0;
-        for j in 1..=self.nz {
-            for i in 1..=self.nx {
-                let k = self.id(i, j);
-                adv = adv.max(self.u[k].abs() / self.dx + self.w[k].abs() / self.dz);
-            }
-        }
-        let d = self.fluid.nu.max(self.fluid.kappa)
-            * 2.0
-            * (1.0 / (self.dx * self.dx) + 1.0 / (self.dz * self.dz));
-        Time::new::<second>(self.cfl / adv.max(d).max(f64::MIN_POSITIVE))
+        self.for_each(3, |k| {
+            let a: f64 = active
+                .iter()
+                .map(|&d| self.vel[d][k].abs() / self.h[d])
+                .sum();
+            adv = adv.max(a);
+        });
+        let diff = 2.0
+            * self.fluid.nu.max(self.fluid.kappa)
+            * active
+                .iter()
+                .map(|&d| 1.0 / (self.h[d] * self.h[d]))
+                .sum::<f64>();
+        Time::new::<second>(self.cfl / (adv + rot).max(diff).max(f64::MIN_POSITIVE))
     }
 
     /// One SSP-RK3 step with a projection after every stage.
     pub fn step(&mut self, dt: Time) {
         let dt = dt.value;
-        self.u0.copy_from_slice(&self.u);
-        self.w0.copy_from_slice(&self.w);
+        for c in 0..3 {
+            self.vel0[c].copy_from_slice(&self.vel[c]);
+        }
         self.temp0.copy_from_slice(&self.temp);
         for (a, b) in [(0.0, 1.0), (0.75, 0.25), (1.0 / 3.0, 2.0 / 3.0)] {
             self.evaluate_rhs();
-            let s = self.nx + 2;
-            for j in 1..=self.nz {
-                for i in self.u_range() {
-                    let k = j * s + i;
-                    self.u[k] = a * self.u0[k] + b * (self.u[k] + dt * self.ru[k]);
-                }
+            for c in 0..3 {
+                let mut v = std::mem::take(&mut self.vel[c]);
+                let (v0, r) = (&self.vel0[c], &self.rvel[c]);
+                self.for_each(c, |k| v[k] = a * v0[k] + b * (v[k] + dt * r[k]));
+                self.vel[c] = v;
             }
-            for j in self.w_range() {
-                for i in 1..=self.nx {
-                    let k = j * s + i;
-                    self.w[k] = a * self.w0[k] + b * (self.w[k] + dt * self.rw[k]);
-                }
-            }
-            for j in 1..=self.nz {
-                for i in 1..=self.nx {
-                    let k = j * s + i;
-                    self.temp[k] = a * self.temp0[k] + b * (self.temp[k] + dt * self.rt[k]);
-                }
-            }
+            let mut t = std::mem::take(&mut self.temp);
+            let (t0, r) = (&self.temp0, &self.rtemp);
+            self.for_each(3, |k| t[k] = a * t0[k] + b * (t[k] + dt * r[k]));
+            self.temp = t;
             self.fill_ghosts();
             self.project();
             self.fill_ghosts();
@@ -501,77 +535,56 @@ impl Boussinesq2d {
     /// Advances to `t_end` with stable steps; returns the number of steps.
     pub fn advance_to(&mut self, t_end: Time) -> usize {
         let t_end = t_end.value;
-        let mut n = 0;
+        let mut steps = 0;
         while self.t < t_end {
             let dt = self.stable_time_step().value.min(t_end - self.t);
             self.step(Time::new::<second>(dt));
             if t_end - self.t < 1e-14 * t_end.abs().max(1.0) {
                 self.t = t_end;
             }
-            n += 1;
+            steps += 1;
         }
-        n
+        steps
     }
 
-    /// x-velocity on the right face of cell (i, j), 1-based cell indices
-    /// (i = 0 is the left boundary face), m s⁻¹.
-    pub fn u_face(&self, i: usize, j: usize) -> f64 {
-        self.u[self.id(i, j)]
+    /// Velocity component `c` (0 = x, 1 = y, 2 = z) on the upper c-face of
+    /// cell `p` (1-based; index 0 along c is the lower boundary face), m s⁻¹.
+    pub fn velocity(&self, c: usize, p: [usize; 3]) -> f64 {
+        self.vel[c][self.id(p)]
     }
 
-    /// z-velocity on the top face of cell (i, j), 1-based (j = 0 is the
-    /// bottom boundary face), m s⁻¹.
-    pub fn w_face(&self, i: usize, j: usize) -> f64 {
-        self.w[self.id(i, j)]
+    /// Temperature of cell `p`, 1-based; index 0 and n + 1 address ghost
+    /// cells, whose mean with the adjacent cell is the wall value, K.
+    pub fn temperature(&self, p: [usize; 3]) -> f64 {
+        self.temp[self.id(p)]
     }
 
-    /// Temperature of cell (i, j), 1-based; index 0 and n + 1 address the
-    /// ghost cells, whose mean with the adjacent cell is the wall value, K.
-    pub fn temperature(&self, i: usize, j: usize) -> f64 {
-        self.temp[self.id(i, j)]
+    fn volume(&self) -> f64 {
+        self.h[0] * self.h[1] * self.h[2]
     }
 
-    /// Kinetic energy per unit reference density and unit depth,
-    /// ½ ∫ |u|² dx dz, m⁴ s⁻².
+    /// Kinetic energy per unit reference density, ½ ∫ |u|² dV, m⁵ s⁻².
     pub fn kinetic_energy(&self) -> f64 {
         let mut e = 0.0;
-        for j in 1..=self.nz {
-            for i in self.u_range() {
-                e += self.u_face(i, j).powi(2);
-            }
+        for c in 0..3 {
+            self.for_each(c, |k| e += self.vel[c][k] * self.vel[c][k]);
         }
-        for j in self.w_range() {
-            for i in 1..=self.nx {
-                e += self.w_face(i, j).powi(2);
-            }
-        }
-        0.5 * e * self.dx * self.dz
+        0.5 * e * self.volume()
     }
 
-    /// Momentum per unit reference density and unit depth, ∫ u dx dz, m³ s⁻¹.
-    pub fn momentum(&self) -> [f64; 2] {
-        let mut p = [0.0; 2];
-        for j in 1..=self.nz {
-            for i in self.u_range() {
-                p[0] += self.u_face(i, j);
-            }
+    /// Momentum per unit reference density, ∫ u dV, m⁴ s⁻¹.
+    pub fn momentum(&self) -> [f64; 3] {
+        let mut p = [0.0; 3];
+        for (c, pc) in p.iter_mut().enumerate() {
+            self.for_each(c, |k| *pc += self.vel[c][k]);
         }
-        for j in self.w_range() {
-            for i in 1..=self.nx {
-                p[1] += self.w_face(i, j);
-            }
-        }
-        [p[0] * self.dx * self.dz, p[1] * self.dx * self.dz]
+        p.map(|v| v * self.volume())
     }
 
-    /// ∫ T dx dz over the domain, K m².
+    /// ∫ T dV, K m³.
     pub fn heat_content(&self) -> f64 {
         let mut s = 0.0;
-        for j in 1..=self.nz {
-            for i in 1..=self.nx {
-                s += self.temperature(i, j);
-            }
-        }
-        s * self.dx * self.dz
+        self.for_each(3, |k| s += self.temp[k]);
+        s * self.volume()
     }
 }
