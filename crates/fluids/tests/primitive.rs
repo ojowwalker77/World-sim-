@@ -1,7 +1,7 @@
 //! Verification of the hydrostatic primitive-equation dynamical core.
 
 use std::f64::consts::PI;
-use worldsim_fluids::primitive::{DryAir, PrimitiveEquations};
+use worldsim_fluids::primitive::{ColumnForcing, DryAir, HeldSuarez, PrimitiveEquations};
 use worldsim_fluids::sphere::Planet;
 use worldsim_units::prelude::*;
 use worldsim_units::si::{
@@ -241,4 +241,123 @@ fn mass_and_energy_are_conserved_by_a_growing_baroclinic_wave() {
     let (dm, de) = ((m1 - m0) / m0, (e1 - e0) / e0);
     eprintln!("baroclinic wave, 2 days: mass {dm:.2e}, energy {de:.2e}");
     assert!(dm.abs() < 1e-8 && de.abs() < 1e-7, "{dm} {de}");
+}
+
+/// Horizontally uniform Newtonian relaxation towards T_eq(σ) = 200 + 80σ K
+/// at rate k = 1 day⁻¹ (a test forcing, not a physical model).
+struct UniformRelaxation;
+
+impl ColumnForcing for UniformRelaxation {
+    fn tendencies(
+        &self,
+        _lat: f64,
+        _lon: f64,
+        sigma: &[f64],
+        _ps: f64,
+        _u: &[f64],
+        _v: &[f64],
+        t: &[f64],
+        _du: &mut [f64],
+        _dv: &mut [f64],
+        dt: &mut [f64],
+    ) {
+        for k in 0..sigma.len() {
+            dt[k] -= (t[k] - (200.0 + 80.0 * sigma[k])) / DAY;
+        }
+    }
+}
+
+#[test]
+fn column_forcing_is_applied_exactly() {
+    // A horizontally uniform heating of a resting, flat atmosphere creates
+    // no horizontal gradients, so the air stays at rest (σ̇ = 0) and each
+    // level relaxes exactly as T = T_eq + (T₀ − T_eq) e^{−t/τ}; the only
+    // error is RK4's, falling like Δt⁴.
+    let run = |dt: f64| {
+        let mut m = model(10, 6).with_forcing(UniformRelaxation);
+        m.initialize(|_, _| [P0, 0.0], |_, _, _| [0.0, 0.0, 300.0]);
+        m.advance_to(secs(2.0 * DAY), secs(dt));
+        let mut err: f64 = 0.0;
+        for (k, &s) in m.full_levels().iter().enumerate() {
+            let teq = 200.0 + 80.0 * s;
+            let exact = teq + (300.0 - teq) * (-2.0_f64).exp();
+            let l = m.level(k);
+            for q in 0..l.temperature.len() {
+                err = err.max((l.temperature[q] - exact).abs());
+                assert!(
+                    l.u[q].abs() < 1e-10 && l.v[q].abs() < 1e-10,
+                    "{} {}",
+                    l.u[q],
+                    l.v[q]
+                );
+            }
+        }
+        err
+    };
+    let e = [run(3600.0), run(1800.0)];
+    let order = (e[0] / e[1]).log2();
+    eprintln!("uniform relaxation: errors {e:?} K, Δt order {order:.2}");
+    assert!(e[1] < 1e-3 && (3.7..4.4).contains(&order), "{e:?} {order}");
+}
+
+#[test]
+fn held_suarez_forcing_closes_the_energy_budget() {
+    // Held & Suarez (1994) forcing on the JW06 jets: the change of total
+    // energy over one day must equal the time integral of the forcing power
+    // (the dynamics conserve energy), here to the trapezoidal-rule error.
+    let mut m = model(21, 10).with_forcing(HeldSuarez { kappa: R / CP });
+    m.initialize(
+        |_, lat| [P0, jw_phi(lat, 1.0)],
+        |_, lat, s| [jw_u(lat, s), 0.0, jw_t(lat, s)],
+    );
+    let (_, e0) = m.mass_and_energy();
+    let dt = 600.0;
+    let mut work = 0.0;
+    let mut p_prev = m.forcing_power();
+    for _ in 0..(DAY / dt) as usize {
+        m.step(secs(dt));
+        let p = m.forcing_power();
+        work += 0.5 * (p_prev + p) * dt;
+        p_prev = p;
+    }
+    let (_, e1) = m.mass_and_energy();
+    let resid = (e1 - e0 - work) / work.abs();
+    eprintln!(
+        "Held–Suarez, 1 day: ΔE = {:.4e} J, ∫P dt = {work:.4e} J, residual {resid:.2e}",
+        e1 - e0
+    );
+    assert!(work < 0.0, "HS forcing should cool the JW06 state: {work}");
+    assert!(resid.abs() < 1e-4, "{resid}");
+}
+
+#[test]
+fn held_suarez_equilibrium_temperature_values() {
+    // T_eq at the surface (p = p₀): 315 K at the equator, 255 K at the
+    // poles; at 50 hPa it hits the 200 K floor everywhere.
+    let hs = HeldSuarez { kappa: R / CP };
+    let col = |lat: f64, s: f64| {
+        let (mut du, mut dv, mut dt) = ([0.0], [0.0], [0.0]);
+        // With T = 0 the tendency is k_T T_eq; with σ = 1, k_T = k_s cos⁴φ + k_a(1 − cos⁴φ).
+        hs.tendencies(
+            lat,
+            0.0,
+            &[s],
+            P0,
+            &[0.0],
+            &[0.0],
+            &[0.0],
+            &mut du,
+            &mut dv,
+            &mut dt,
+        );
+        let c4 = lat.cos().powi(4);
+        let w = ((s - 0.7) / 0.3_f64).max(0.0);
+        let kt = 1.0 / (40.0 * DAY) + (1.0 / (4.0 * DAY) - 1.0 / (40.0 * DAY)) * w * c4;
+        dt[0] / kt
+    };
+    assert!((col(0.0, 1.0) - 315.0).abs() < 1e-9);
+    assert!((col(0.5 * PI - 1e-9, 1.0) - 255.0).abs() < 1e-6);
+    for lat in [-1.0, 0.0, 0.7] {
+        assert!((col(lat, 0.05) - 200.0).abs() < 1e-9);
+    }
 }
