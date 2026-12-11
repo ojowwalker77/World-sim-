@@ -474,6 +474,54 @@ impl PhEquilibrium {
             PhEquilibrium::LiquidVapor(tp) => tp.temperature(),
         }
     }
+
+    /// Ice Ih mass fraction.
+    pub fn ice_fraction(&self) -> f64 {
+        match self {
+            PhEquilibrium::IceIh(_) => 1.0,
+            PhEquilibrium::IceLiquid {
+                liquid_fraction, ..
+            } => 1.0 - liquid_fraction,
+            PhEquilibrium::IceVapor { vapor_fraction, .. } => 1.0 - vapor_fraction,
+            PhEquilibrium::Fluid(_) | PhEquilibrium::LiquidVapor(_) => 0.0,
+        }
+    }
+
+    /// ∂T/∂h at fixed p, K kg J⁻¹: 1/c_p in a single phase, 0 on a
+    /// two-phase plateau (the latent heat goes into the phase fractions).
+    pub fn dt_dh_si(&self) -> f64 {
+        match self {
+            PhEquilibrium::IceIh(i) => 1.0 / i.cp_si(),
+            PhEquilibrium::Fluid(s) => 1.0 / s.cp_si(),
+            _ => 0.0,
+        }
+    }
+
+    /// ∂(ice fraction)/∂h at fixed p, kg J⁻¹: −1/(h_other − h_ice) on an
+    /// ice–liquid or ice–vapour plateau, 0 elsewhere.
+    pub fn dice_fraction_dh_si(&self) -> f64 {
+        match self {
+            PhEquilibrium::IceLiquid { phases, .. } => {
+                -1.0 / (phases.liquid.enthalpy_si() - phases.ice.h_si())
+            }
+            PhEquilibrium::IceVapor { phases, .. } => {
+                -1.0 / (phases.vapor.enthalpy_si() - phases.ice.h_si())
+            }
+            _ => 0.0,
+        }
+    }
+
+    /// Vapour mass fraction ∂/∂h at fixed p on a liquid–vapour or
+    /// ice–vapour plateau, kg J⁻¹ (0 elsewhere).
+    pub fn dvapor_fraction_dh_si(&self) -> f64 {
+        match self {
+            PhEquilibrium::LiquidVapor(tp) => {
+                1.0 / (tp.saturation.vapor.enthalpy_si() - tp.saturation.liquid.enthalpy_si())
+            }
+            PhEquilibrium::IceVapor { .. } => -self.dice_fraction_dh_si(),
+            _ => 0.0,
+        }
+    }
 }
 
 /// T on one fluid branch with h(T, p) = h, for T in [lo, hi].
