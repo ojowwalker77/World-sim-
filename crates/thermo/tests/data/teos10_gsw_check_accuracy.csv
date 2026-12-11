@@ -1,0 +1,21 @@
+# Required accuracy of each GSW check value (gsw_cv_v3_0 *_ca)
+name,accuracy
+rho_t_exact,2.944489096989855e-10
+cp_t_exact,2.8153408493380994e-09
+sound_speed_t_exact,2.5902409106492996e-09
+entropy_from_t,9.02816310599519e-09
+enthalpy_t_exact,2.4993496481329203e-06
+internal_energy_t_exact,2.499335096217692e-06
+CT_from_t,6.261124951834063e-10
+pt0_from_t,6.05407279863357e-10
+t_from_CT,6.000178132126166e-10
+kappa_t_exact,1.7126774582910438e-21
+alpha_wrt_t_exact,8.594856868316542e-15
+beta_const_t_exact,1.8048713565366192e-15
+chem_potential_water_t_exact,4.811742115862216e-10
+chem_potential_relative_t_exact,1.317893350005761e-09
+specvol_t_exact,2.8189256484623115e-16
+rho,2.9467628337442875e-10
+alpha,8.251074994146228e-15
+beta,1.839674246273404e-15
+specvol,2.8210940528072825e-16
