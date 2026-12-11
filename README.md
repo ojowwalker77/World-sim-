@@ -115,9 +115,16 @@ and thermal conductivity (IAPWS R15-11) with their critical enhancements,
 reproducing every check value of both releases, and ice Ih conductivity.
 Model card `docs/models/water-transport.md`.
 
+Moist air (`worldsim-thermo::humid_air`): saturation vapour pressure over
+water (including supercooled) and ice, latent heats, the enhancement factor
+from virial theory, and saturation specific humidity, as fast kernels for
+the atmosphere. Checked against exact IAPWS-95/IAPWS-06 equilibria and
+ASHRAE RP-1485 (enhancement factor within 1.5e-4 at 1 atm). Model card
+`docs/models/humid-air.md`.
+
 Next: **M2b** rigid-body rotation (Euler's equations), and water follow-ups:
-transport properties (viscosity, thermal conductivity) and an ice-aware
-(ρ, u) equilibrium for freezing flow cells.
+an ice-aware (ρ, u) equilibrium for freezing flow cells, and seawater
+transport properties.
 
 ## Build and test
 
