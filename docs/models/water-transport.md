@@ -27,11 +27,27 @@ Correlation length: ξ = ξ₀(Δχ̄/Γ₀)^{ν/γ},
 
 Ice Ih: k(T) = 612/T W m⁻¹ K⁻¹ (T in K).
 
+Seawater (S = Absolute Salinity as kg/kg, t in °C, P in MPa):
+- λ_sw = λ_w(T, p) + Δλ, Δλ = a·(1000 S)^{1+b} W m⁻¹ K⁻¹,
+  a = a₁ exp(a₂ t), b = b₁ exp(b₂ t), a_n = a_n⁽¹⁾ + a_n⁽²⁾P,
+  b_n = b_n⁽¹⁾ + b_n⁽²⁾P (IAPWS G10-15).
+- μ_sw = μ_w(T, p)·(1 + A S + B S²), A = 1.540 913 604 + 1.998 111 720 8e-2 t
+  − 9.520 386 586 4e-5 t², B = 7.973 931 822 3 − 7.561 456 888 1e-2 t
+  + 4.723 701 107 4e-4 t² (Sharqawy et al. 2010, eq. 22).
+- λ_w, μ_w from R15-11/R12-08 at the pure-water density ρ_w(T, p): IAPWS-95
+  in the checked functions, IAPWS-09 in the fast `_si` ocean kernels (as
+  G10-15 sec. 7 prescribes; λ̄₂ = 0 there).
+
 ## Sources
 - IAPWS R12-08 (2008); M. L. Huber et al., J. Phys. Chem. Ref. Data 38, 101
   (2009), doi:10.1063/1.3088050.
 - IAPWS R15-11 (2011); M. L. Huber et al., J. Phys. Chem. Ref. Data 41,
   033102 (2012), doi:10.1063/1.4738955.
+- IAPWS G10-15, Guideline on the Thermal Conductivity of Seawater (2015)
+  (coefficients and Table 2 read from the guideline PDF).
+- M. H. Sharqawy, J. H. Lienhard V, S. M. Zubair, Desalin. Water Treat. 16,
+  354 (2010), eq. 22 (coefficients as in the OpenPNM implementation; the
+  °C reading of t is confirmed by agreement with CoolProp's MITSW fluid).
 - E. Carnahan, N. S. Wolfenbarger, J. S. Jordan, M. A. Hesse, Earth Planet.
   Sci. Lett. 563, 116886 (2021), doi:10.1016/j.epsl.2021.116886 (arXiv
   2011.12502); data compiled in N. S. Wolfenbarger et al., Data in Brief 36,
@@ -66,7 +82,11 @@ T_m(p) ≤ T ≤ 1173.15 K; ≤ 350 MPa to 873.15 K; ≤ 500 MPa to 433.15 K;
 conductivity. Expanded uncertainties (k = 2) of the viscosity: 1 % in the
 liquid to 573 K and 100 MPa, 2 % near the critical point, up to 3–7 % at
 the highest pressures. The `_si` kernels do not check. Ice Ih: 30 K to
-273.16 K.
+273.16 K. Seawater conductivity: 273.15–523.15 K, p ≤ 140 MPa,
+S ≤ 0.17 kg/kg, liquid (G10-15; standard uncertainty 0.44 %). Seawater
+viscosity: 273.15–453.15 K, S ≤ 150 g/kg, p ≤ 100 MPa; the salinity ratio
+was fitted at 0.1 MPa (±1.5 %), so at depth only μ_w carries the pressure
+dependence.
 
 ## Conserved quantities
 None (constitutive properties).
@@ -84,8 +104,12 @@ Closed-form evaluation; the critical terms call IAPWS-95 at (T, ρ) and
 | λ at 647.35 K, 8 densities, with λ̄₂ | R15-11 Table 5 | same | pass |
 | μ̄₂ − 1 < 0.0051 % away from the critical region | R12-08 statement | 5.1e-5 | pass |
 | Ambient liquid μ, λ | handbook values | 1e-6 Pa s, 1e-3 W/(m K) | pass |
+| Seawater λ_w, λ, Δλ, 9 states | IAPWS G10-15 Table 2 | ½ unit of the 9th decimal | pass |
+| Seawater μ, 0–80 °C, 0–150 g/kg, 0.1 MPa | Sharqawy et al. 2010 eq. 22 (own μ_w fit) | 0.5 % | pass (0.11 %) |
+| Ocean `_si` kernels (IAPWS-09 ρ_w) vs checked (IAPWS-95 ρ_w) | self | 1e-6 | pass (1.5e-7) |
 
 ## Known limitations
 - Ice Ih conductivity is a one-parameter fit with ~10 % scatter in the
   underlying data; no pressure or grain-size dependence.
-- No transport properties of seawater or humid air yet.
+- Seawater viscosity's salinity ratio has no pressure dependence.
+- No transport properties of humid air yet.

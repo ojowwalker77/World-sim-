@@ -28,6 +28,11 @@
 //! - IAPWS R15-11, *Release on the IAPWS Formulation 2011 for the Thermal
 //!   Conductivity of Ordinary Water Substance*; M. L. Huber et al.,
 //!   *J. Phys. Chem. Ref. Data* **41**, 033102 (2012), doi:10.1063/1.4738955.
+//! - Seawater conductivity: IAPWS G10-15, *Guideline on the Thermal
+//!   Conductivity of Seawater* (2015).
+//! - Seawater viscosity: M. H. Sharqawy, J. H. Lienhard V, S. M. Zubair,
+//!   *Desalin. Water Treat.* **16**, 354 (2010), eq. 22 (salinity ratio,
+//!   0–180 °C, 0–150 g/kg, ±1.5 %).
 //! - Ice Ih: E. Carnahan, N. S. Wolfenbarger, J. S. Jordan, M. A. Hesse,
 //!   *Earth Planet. Sci. Lett.* **563**, 116886 (2021),
 //!   doi:10.1016/j.epsl.2021.116886, fitted to the data compiled in
@@ -42,7 +47,7 @@ use crate::phase::melting_temperature;
 use worldsim_units::prelude::*;
 use worldsim_units::si::{
     dynamic_viscosity::pascal_second, mass_density::kilogram_per_cubic_meter, pressure::pascal,
-    thermal_conductivity::watt_per_meter_kelvin, thermodynamic_temperature::kelvin,
+    ratio::ratio, thermal_conductivity::watt_per_meter_kelvin, thermodynamic_temperature::kelvin,
 };
 
 const TC: f64 = 647.096;
@@ -314,5 +319,114 @@ pub fn ice_ih_thermal_conductivity(
     }
     Ok(ThermalConductivity::new::<watt_per_meter_kelvin>(
         ice_ih_thermal_conductivity_si(t),
+    ))
+}
+
+// ---------------------------------------------------------------------
+// Seawater.
+
+/// Sharqawy et al. (2010) eq. 22 salinity factor 1 + A S + B S²
+/// (S in kg/kg, t in °C), the ratio μ_sw/μ_w at the same T and p.
+#[inline]
+fn seawater_viscosity_ratio(sa: f64, t: f64) -> f64 {
+    let tc = t - 273.15;
+    let a = 1.540_913_604 + 1.998_111_720_8e-2 * tc - 9.520_386_586_4e-5 * tc * tc;
+    let b = 7.973_931_822_3 - 7.561_456_888_1e-2 * tc + 4.723_701_107_4e-4 * tc * tc;
+    1.0 + a * sa + b * sa * sa
+}
+
+/// IAPWS G10-15 salinity correction Δλ = λ_sw − λ_w, W/(m K)
+/// (S in kg/kg, T in K, p in Pa).
+#[inline]
+pub fn seawater_conductivity_excess_si(sa: f64, t: f64, p: f64) -> f64 {
+    let pm = p * 1e-6;
+    let a1 = -7.180_891e-5 + 1.831_971e-7 * pm;
+    let a2 = 1.048_077e-3 - 4.494_722e-6 * pm;
+    let b1 = 1.463_375e-1 + 9.208_586e-4 * pm;
+    let b2 = -3.086_908e-3 + 1.798_489e-5 * pm;
+    let a = a1 * (a2 * (t - 273.15)).exp();
+    let b = b1 * (b2 * (t - 273.15)).exp();
+    a * (1000.0 * sa).powf(1.0 + b)
+}
+
+/// Pure-water density for the seawater transport kernels: the IAPWS-09
+/// polynomial (fast, oceanographic range), as IAPWS G10-15 sec. 7
+/// prescribes for oceanographic use.
+#[inline]
+fn ocean_water_density_si(t: f64, p: f64) -> f64 {
+    1.0 / crate::seawater::water_part_si(t, p).g_p
+}
+
+/// Viscosity of seawater (Pa s) for ocean models, without range checks:
+/// μ_w(T, ρ_w) from IAPWS R12-08 (no critical term) with ρ_w from
+/// IAPWS-09, times the Sharqawy et al. (2010) salinity ratio.
+/// `sa` mass fraction, `t` K, `p` absolute Pa.
+#[inline]
+pub fn seawater_viscosity_si(sa: f64, t: f64, p: f64) -> f64 {
+    viscosity_si(t, ocean_water_density_si(t, p), false) * seawater_viscosity_ratio(sa, t)
+}
+
+/// Thermal conductivity of seawater (W/(m K)) for ocean models, without
+/// range checks: λ_w from IAPWS R15-11 with λ̄₂ = 0 and ρ_w from IAPWS-09
+/// (IAPWS G10-15 sec. 7), plus the G10-15 salinity term.
+#[inline]
+pub fn seawater_thermal_conductivity_si(sa: f64, t: f64, p: f64) -> f64 {
+    thermal_conductivity_si(t, ocean_water_density_si(t, p), false)
+        + seawater_conductivity_excess_si(sa, t, p)
+}
+
+fn pure_water_liquid_density(t: f64, p: f64) -> Result<f64, ThermoError> {
+    WATER.branch_density_si(t, p, true)
+}
+
+/// Viscosity of seawater at Absolute Salinity `sa`, temperature `t` and
+/// absolute pressure `p`: μ_w(T, p) from IAPWS R12-08 with IAPWS-95
+/// density, times the Sharqawy et al. (2010) ratio. Checked to
+/// 0 ≤ S ≤ 150 g/kg, 273.15–453.15 K (the correlation's range) and
+/// p ≤ 100 MPa. The salinity ratio was fitted at 0.1 MPa (or saturation
+/// pressure); at higher pressure only μ_w carries the pressure effect.
+pub fn seawater_viscosity(
+    sa: Ratio,
+    t: ThermodynamicTemperature,
+    p: Pressure,
+) -> Result<DynamicViscosity, ThermoError> {
+    let (s, t, p) = (sa.get::<ratio>(), t.get::<kelvin>(), p.get::<pascal>());
+    if !(0.0..=0.150).contains(&s) {
+        return Err(ThermoError::InvalidInput("salinity outside 0..150 g/kg"));
+    }
+    if !((273.15..=453.15).contains(&t) && p > 0.0 && p <= 100e6) {
+        return Err(ThermoError::OutsideValidity {
+            temperature: t,
+            pressure: p,
+        });
+    }
+    let rho = pure_water_liquid_density(t, p)?;
+    Ok(DynamicViscosity::new::<pascal_second>(
+        viscosity_si(t, rho, false) * seawater_viscosity_ratio(s, t),
+    ))
+}
+
+/// Thermal conductivity of seawater (IAPWS G10-15): λ_w(T, p) from IAPWS
+/// R15-11 with IAPWS-95 density (critical term included, negligible in
+/// this range) plus the salinity term. Checked to the guideline's range:
+/// 273.15–523.15 K, p ≤ 140 MPa, 0 ≤ S ≤ 0.17 kg/kg, liquid.
+pub fn seawater_thermal_conductivity(
+    sa: Ratio,
+    t: ThermodynamicTemperature,
+    p: Pressure,
+) -> Result<ThermalConductivity, ThermoError> {
+    let (s, t, p) = (sa.get::<ratio>(), t.get::<kelvin>(), p.get::<pascal>());
+    if !(0.0..=0.17).contains(&s) {
+        return Err(ThermoError::InvalidInput("salinity outside 0..0.17 kg/kg"));
+    }
+    if !((273.15..=523.15).contains(&t) && p > 0.0 && p <= 140e6) {
+        return Err(ThermoError::OutsideValidity {
+            temperature: t,
+            pressure: p,
+        });
+    }
+    let rho = pure_water_liquid_density(t, p)?;
+    Ok(ThermalConductivity::new::<watt_per_meter_kelvin>(
+        thermal_conductivity_si(t, rho, true) + seawater_conductivity_excess_si(s, t, p),
     ))
 }

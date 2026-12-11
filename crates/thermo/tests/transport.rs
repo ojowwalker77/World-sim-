@@ -159,3 +159,141 @@ fn checked_interfaces_and_ranges() {
     assert!(ice_ih_thermal_conductivity(tk(280.0)).is_err());
     assert!(ice_ih_thermal_conductivity(tk(20.0)).is_err());
 }
+
+mod seawater {
+    use worldsim_thermo::transport::{
+        seawater_conductivity_excess_si, seawater_thermal_conductivity,
+        seawater_thermal_conductivity_si, seawater_viscosity, seawater_viscosity_si,
+        thermal_conductivity_si, viscosity_si,
+    };
+    use worldsim_units::prelude::*;
+    use worldsim_units::si::{
+        dynamic_viscosity::pascal_second, pressure::pascal, ratio::ratio,
+        thermal_conductivity::watt_per_meter_kelvin, thermodynamic_temperature::kelvin,
+    };
+
+    fn args(s: f64, t: f64, p: f64) -> (Ratio, ThermodynamicTemperature, Pressure) {
+        (
+            Ratio::new::<ratio>(s),
+            ThermodynamicTemperature::new::<kelvin>(t),
+            Pressure::new::<pascal>(p),
+        )
+    }
+
+    /// IAPWS G10-15 Table 2: λ_w, λ and λ − λ_w, printed to 9 decimals
+    /// (W/(m K)). Tolerance: half a unit of the last printed digit.
+    #[test]
+    fn g10_15_table2() {
+        let table = [
+            (0.035, 293.15, 0.1, 0.598011575, 0.593825535, -0.004186040),
+            (0.035, 293.15, 120.0, 0.656010299, 0.651692949, -0.004317350),
+            (0.035, 333.15, 0.1, 0.650999590, 0.646875533, -0.004124057),
+            (0.035, 333.15, 120.0, 0.706748952, 0.702484548, -0.004264405),
+            (0.100, 293.15, 0.1, 0.598011575, 0.584191754, -0.013819821),
+            (0.100, 373.15, 1.0, 0.677721421, 0.664627314, -0.013094107),
+            (0.120, 293.15, 0.1, 0.598011575, 0.581006273, -0.017005302),
+            (0.120, 293.15, 120.0, 0.656010299, 0.635815483, -0.020194816),
+            (0.120, 333.15, 120.0, 0.706748952, 0.687026483, -0.019722469),
+        ];
+        let tol = 0.5e-9 * (1.0 + 1e-9);
+        for (s, t, pm, lw, l, dl) in table {
+            let p = pm * 1e6;
+            let d = seawater_conductivity_excess_si(s, t, p);
+            assert!(
+                (d - dl).abs() <= tol,
+                "dlambda({s},{t},{pm}): {d:.12} vs {dl}"
+            );
+            let (sa, tt, pp) = args(s, t, p);
+            let total = seawater_thermal_conductivity(sa, tt, pp)
+                .unwrap()
+                .get::<watt_per_meter_kelvin>();
+            let (_, tt0, _) = args(0.0, t, p);
+            let water = seawater_thermal_conductivity(Ratio::new::<ratio>(0.0), tt0, pp)
+                .unwrap()
+                .get::<watt_per_meter_kelvin>();
+            assert!(
+                (water - lw).abs() <= tol,
+                "lambda_w({t},{pm}): {water:.12} vs {lw}"
+            );
+            assert!(
+                (total - l).abs() <= tol,
+                "lambda({s},{t},{pm}): {total:.12} vs {l}"
+            );
+        }
+    }
+
+    /// Sharqawy et al. (2010) eq. 22 total viscosity at 0.1 MPa, with their
+    /// own pure-water fit (an IAPWS-2008 fit), against ours with IAPWS
+    /// R12-08 for μ_w. Same salinity ratio, so the difference is the μ_w
+    /// fit; bound 0.5 % (their ±1.5 % accuracy is for the data).
+    #[test]
+    fn viscosity_matches_sharqawy_2010() {
+        let sharqawy = |t: f64, s: f64| {
+            let tc = t - 273.15;
+            let mu_w = 4.284_432_447_7e-5
+                + 1.0 / (1.570_038_646_4e-1 * (tc + 6.499_262_005e1).powi(2) - 9.129_649_665_7e1);
+            let a = 1.540_913_604 + 1.998_111_720_8e-2 * tc - 9.520_386_586_4e-5 * tc * tc;
+            let b = 7.973_931_822_3 - 7.561_456_888_1e-2 * tc + 4.723_701_107_4e-4 * tc * tc;
+            mu_w * (1.0 + a * s + b * s * s)
+        };
+        let mut worst = 0.0f64;
+        for t in [274.15, 283.15, 293.15, 313.15, 333.15, 353.15] {
+            for s in [0.0, 0.01, 0.035, 0.07, 0.1, 0.15] {
+                let (sa, tt, pp) = args(s, t, 101_325.0);
+                let mu = seawater_viscosity(sa, tt, pp)
+                    .unwrap()
+                    .get::<pascal_second>();
+                let r = sharqawy(t, s);
+                worst = worst.max(((mu - r) / r).abs());
+            }
+        }
+        eprintln!("seawater viscosity vs Sharqawy 2010: {worst:.2e}");
+        assert!(worst < 5e-3);
+    }
+
+    /// The fast ocean kernels (IAPWS-09 density) against the checked
+    /// functions (IAPWS-95 density) over the ocean range; bound 1e-6.
+    #[test]
+    fn ocean_kernels_match_checked_functions() {
+        let mut worst = 0.0f64;
+        for t in [271.15, 273.15, 283.15, 298.15, 313.15] {
+            for pm in [0.101325, 10.0, 50.0, 100.0] {
+                for s in [0.0, 0.035, 0.042] {
+                    let p = pm * 1e6;
+                    if t < 273.15 {
+                        continue;
+                    }
+                    let (sa, tt, pp) = args(s, t, p);
+                    let a = seawater_viscosity(sa, tt, pp)
+                        .unwrap()
+                        .get::<pascal_second>();
+                    let b = seawater_viscosity_si(s, t, p);
+                    worst = worst.max(((a - b) / a).abs());
+                    let a = seawater_thermal_conductivity(sa, tt, pp)
+                        .unwrap()
+                        .get::<watt_per_meter_kelvin>();
+                    let b = seawater_thermal_conductivity_si(s, t, p);
+                    worst = worst.max(((a - b) / a).abs());
+                }
+            }
+        }
+        eprintln!("ocean kernels vs checked: {worst:.2e}");
+        assert!(worst < 1e-6);
+    }
+
+    /// At S = 0 the seawater functions reduce to pure water.
+    #[test]
+    fn zero_salinity_is_pure_water() {
+        assert_eq!(seawater_conductivity_excess_si(0.0, 293.15, 1e5), 0.0);
+        let rho = 998.207;
+        let a = seawater_viscosity_si(0.0, 293.15, 101_325.0);
+        let b = viscosity_si(293.15, rho, false);
+        assert!(((a - b) / b).abs() < 1e-5);
+        let a = seawater_thermal_conductivity_si(0.0, 293.15, 101_325.0);
+        let b = thermal_conductivity_si(293.15, rho, false);
+        assert!(((a - b) / b).abs() < 1e-5);
+        let (sa, tt, pp) = args(0.2, 293.15, 1e5);
+        assert!(seawater_thermal_conductivity(sa, tt, pp).is_err());
+        assert!(seawater_viscosity(sa, tt, pp).is_err());
+    }
+}
