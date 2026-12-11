@@ -1,0 +1,13 @@
+[package]
+name = "worldsim-units"
+description = "SI quantities with compile-time dimensional analysis for world-sim"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+uom.workspace = true
+
+[lints]
+workspace = true

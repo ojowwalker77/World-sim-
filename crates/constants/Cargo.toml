@@ -1,0 +1,18 @@
+[package]
+name = "worldsim-constants"
+description = "CODATA 2022 fundamental physical constants, generated from the NIST data file"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+build = "build.rs"
+
+[dependencies]
+worldsim-units.workspace = true
+uom.workspace = true
+
+[build-dependencies]
+sha2 = "0.10"
+
+[lints]
+workspace = true
