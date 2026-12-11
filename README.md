@@ -64,9 +64,16 @@ isentropic vortex at second order; Becker's exact viscous shock at second
 order; Taylor–Green viscous decay; lid-driven cavity within 0.004 U of Ghia
 et al. (1982); mass, momentum and energy conserved to 10⁻¹³.
 
-Next: **M2b** rigid-body rotation (Euler's equations), and M3 follow-ups: ice
-(IAPWS R10-06), a (ρ, u) flash for fluid solvers, and water transport
-properties.
+**M3b Ice and phase changes** (`worldsim-thermo::ice`, `::phase`)
+
+Ice Ih from IAPWS-06 (official check table to the last printed digit), the
+IAPWS R14-08 melting curves of ices Ih, III, V, VI, VII and the sublimation
+curve, and phase equilibria by equal Gibbs energy between ice and IAPWS-95
+water. The melting point at 1 atm comes out at 273.152519 K with 333.4 kJ/kg
+of latent heat; the Gibbs route and R14-08 agree within 0.5 mK. A (p, h)
+equilibrium covers ice, melting, liquid, boiling and steam; a (ρ, u)
+equilibrium gives flow solvers the state from their conserved variables.
+Model cards `docs/models/ice-ih.md`, `docs/models/water-phases.md`.
 
 ## Build and test
 

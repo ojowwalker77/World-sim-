@@ -69,6 +69,13 @@ pub enum ThermoError {
     AmbiguousPhase,
     /// An iterative solver did not converge.
     NoConvergence(&'static str),
+    /// The equilibrium state contains ice (or lies below the triple point
+    /// where only ice and vapour coexist); a fluid-only query cannot
+    /// represent it. Use [`crate::phase`].
+    SolidPhase,
+    /// The stable phase is a high-pressure ice (II, III, V, VI, VII, …) for
+    /// which IAPWS provides melting curves but no property formulation.
+    UnsupportedIcePhase,
     /// A non-physical input (non-positive temperature, density or pressure,
     /// quality outside [0, 1]).
     InvalidInput(&'static str),
@@ -90,6 +97,10 @@ impl fmt::Display for ThermoError {
             ),
             ThermoError::AmbiguousPhase => write!(f, "p equals p_sat(T): phase is ambiguous"),
             ThermoError::NoConvergence(what) => write!(f, "{what} did not converge"),
+            ThermoError::SolidPhase => write!(f, "the equilibrium state contains ice"),
+            ThermoError::UnsupportedIcePhase => {
+                write!(f, "high-pressure ice: no property formulation available")
+            }
             ThermoError::InvalidInput(what) => write!(f, "invalid input: {what}"),
         }
     }
@@ -293,10 +304,21 @@ impl HelmholtzFluid {
         if !(t >= self.validity.t_min && t < self.critical_temperature) {
             return Err(ThermoError::NotOnSaturationCurve { temperature: t });
         }
+        self.saturation_unchecked(t)
+    }
+
+    /// Vapour–liquid equilibrium of the equation with no lower temperature
+    /// bound. Below the validity range this is an extrapolation, used only
+    /// to locate the liquid and vapour density branches.
+    fn saturation_unchecked(&self, t: f64) -> Result<Saturation<'_>, ThermoError> {
+        if !(t > 0.0 && t < self.critical_temperature) {
+            return Err(ThermoError::NotOnSaturationCurve { temperature: t });
+        }
         let tau = self.reducing_temperature / t;
         let (rl0, rv0) = (self.saturation_guess)(t);
         let mut dl = rl0 / self.reducing_density;
         let mut dv = rv0 / self.reducing_density;
+        let mut prev_step = f64::INFINITY;
         // Akasaka (2008): equal pressure J(δ) = δ(1 + δφʳ_δ) and equal
         // Gibbs energy K(δ) = δφʳ_δ + φʳ + ln δ at fixed τ.
         for _ in 0..100 {
@@ -324,7 +346,12 @@ impl HelmholtzFluid {
             let floor = 64.0 * f64::EPSILON;
             let at_floor = (jv - jl).abs() <= floor * jl.abs().max(1.0)
                 && (kv - kl).abs() <= floor * kl.abs().max(kv.abs()).max(1.0);
-            if (step_l.abs() <= 1e-14 * dl && step_v.abs() <= 1e-14 * dv) || at_floor {
+            // At low T the liquid side is so stiff that steps stall at a
+            // few 1e-14 relative: accept once they stop shrinking.
+            let rel_step = (step_l / dl).abs().max((step_v / dv).abs());
+            let stalled = rel_step <= 1e-12 && rel_step >= 0.5 * prev_step;
+            prev_step = rel_step;
+            if rel_step <= 1e-14 || at_floor || stalled {
                 return Ok(Saturation {
                     liquid: self.state_si(t, dl * self.reducing_density),
                     vapor: self.state_si(t, dv * self.reducing_density),
@@ -421,6 +448,131 @@ impl HelmholtzFluid {
             rho = next;
         }
         Err(ThermoError::NoConvergence("density from (T, p)"))
+    }
+
+    /// Density on the liquid (`liquid = true`) or vapour branch at (T, p),
+    /// including slightly metastable states (stretched liquid with
+    /// p < p_sat(T), supersaturated vapour with p > p_sat(T)), as phase
+    /// equilibria with ice need near the triple point. Supercritical T has
+    /// one branch.
+    pub(crate) fn branch_density_si(
+        &self,
+        t: f64,
+        p: f64,
+        liquid: bool,
+    ) -> Result<f64, ThermoError> {
+        if t >= self.critical_temperature {
+            return self.density_tp_si(t, p);
+        }
+        let sat = self.saturation_unchecked(t)?;
+        let psat = sat.pressure_si();
+        if liquid {
+            let rl = sat.liquid.rho;
+            if p >= psat {
+                let hi = self.expand_upper(t, rl, p)?;
+                return self.solve_density(t, p, rl, hi);
+            }
+            // Walk down the liquid branch until p(ρ) < p; stop at the spinodal.
+            let mut lo = rl;
+            for _ in 0..500 {
+                lo *= 0.999;
+                let s = self.state_si(t, lo);
+                if s.dp_drho_t_si() <= 0.0 {
+                    return Err(ThermoError::NoConvergence("liquid branch (past spinodal)"));
+                }
+                if s.pressure_si() < p {
+                    return self.solve_density(t, p, lo, rl);
+                }
+            }
+            Err(ThermoError::NoConvergence("liquid branch"))
+        } else {
+            let rv = sat.vapor.rho;
+            if p <= psat {
+                return self.solve_density(t, p, p / (self.specific_gas_constant * t) * 1e-3, rv);
+            }
+            // Walk up the vapour branch until p(ρ) > p; stop at the spinodal.
+            let mut hi = rv;
+            for _ in 0..500 {
+                hi *= 1.001;
+                let s = self.state_si(t, hi);
+                if s.dp_drho_t_si() <= 0.0 {
+                    return Err(ThermoError::NoConvergence("vapour branch (past spinodal)"));
+                }
+                if s.pressure_si() > p {
+                    return self.solve_density(t, p, rv, hi);
+                }
+            }
+            Err(ThermoError::NoConvergence("vapour branch"))
+        }
+    }
+
+    /// The fluid state at (T, p) without the validity check (internal use
+    /// by phase-equilibrium solvers that iterate near range edges).
+    pub(crate) fn state_tp_si(&self, t: f64, p: f64) -> Result<State<'_>, ThermoError> {
+        Ok(self.state_si(t, self.density_tp_si(t, p)?))
+    }
+
+    /// Internal energy of the equilibrium state at (T, ρ), and c_v when the
+    /// state is single-phase.
+    fn equilibrium_u_si(&self, t: f64, rho: f64) -> Result<(f64, Option<f64>), ThermoError> {
+        Ok(
+            match self.equilibrium(
+                ThermodynamicTemperature::new::<kelvin>(t),
+                MassDensity::new::<kilogram_per_cubic_meter>(rho),
+            )? {
+                Equilibrium::SinglePhase(s) => (s.internal_energy_si(), Some(s.cv_si())),
+                Equilibrium::TwoPhase(tp) => {
+                    (tp.internal_energy().get::<joule_per_kilogram>(), None)
+                }
+            },
+        )
+    }
+
+    /// The stable fluid equilibrium with density ρ and specific internal
+    /// energy u: the conserved variables of a flow solver.
+    ///
+    /// At fixed ρ the equilibrium u(T) rises strictly with T (c_v > 0 in one
+    /// phase; latent heat across the dome), so the state is unique. The
+    /// search covers T_triple … the extrapolation limit. A u below the
+    /// triple-point value at this ρ means ice would form:
+    /// [`ThermoError::SolidPhase`].
+    pub fn equilibrium_rho_u(
+        &self,
+        density: MassDensity,
+        internal_energy: AvailableEnergy,
+    ) -> Result<Equilibrium<'_>, ThermoError> {
+        let rho = density.get::<kilogram_per_cubic_meter>();
+        let u = internal_energy.get::<joule_per_kilogram>();
+        if !(rho > 0.0 && u.is_finite()) {
+            return Err(ThermoError::InvalidInput("ρ must be positive and u finite"));
+        }
+        let lo = self.triple_point_temperature;
+        let hi = self.validity.t_max_extrapolated;
+        let (u_lo, _) = self.equilibrium_u_si(lo, rho)?;
+        if u < u_lo {
+            return Err(ThermoError::SolidPhase);
+        }
+        let (u_hi, _) = self.equilibrium_u_si(hi, rho)?;
+        if u > u_hi {
+            return Err(ThermoError::OutsideValidity {
+                temperature: hi,
+                pressure: f64::NAN,
+            });
+        }
+        let t = crate::solve::bracketed(
+            |t| {
+                let (ut, cv) = self.equilibrium_u_si(t, rho)?;
+                Ok((ut - u, cv))
+            },
+            lo,
+            hi,
+            1e-14,
+            "temperature from (ρ, u)",
+        )?;
+        self.equilibrium(
+            ThermodynamicTemperature::new::<kelvin>(t),
+            MassDensity::new::<kilogram_per_cubic_meter>(rho),
+        )
     }
 
     /// The stable equilibrium at temperature T and overall density ρ (a
@@ -605,6 +757,9 @@ impl<'f> State<'f> {
         -self.tau * self.tau * (self.ideal.tt + self.res.tt)
     }
 
+    pub(crate) fn density_si(&self) -> f64 {
+        self.rho
+    }
     pub(crate) fn pressure_si(&self) -> f64 {
         self.rho * self.rt() * (1.0 + self.delta * self.res.d)
     }

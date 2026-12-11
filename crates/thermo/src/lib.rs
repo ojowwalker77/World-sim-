@@ -9,6 +9,12 @@
 //!   w, μ_JT, κ_T, α_v, B), states from (T, ρ) and (T, p), vapour–liquid
 //!   saturation by the Maxwell criterion, two-phase mixtures.
 //! - [`iapws95`]: IAPWS-95 for ordinary water.
+//! - [`ice`]: ice Ih from the IAPWS-06 Gibbs function.
+//! - [`phase`]: melting and sublimation curves (IAPWS R14-08), ice–liquid
+//!   and ice–vapour equilibrium by equal Gibbs energy, the stable phase at
+//!   (T, p), and the (p, h) equilibrium across ice, liquid and vapour. The
+//!   fluid-only (ρ, u) equilibrium for flow solvers is
+//!   [`HelmholtzFluid::equilibrium_rho_u`].
 //! - [`ideal_gas`]: the ideal-gas law and Dalton's law with the CODATA 2022
 //!   molar gas constant.
 //!
@@ -24,12 +30,16 @@
 //! assert!((sat.temperature().get::<kelvin>() - 373.124).abs() < 5e-4);
 //! ```
 //!
-//! Model cards: `docs/models/iapws95-water.md`, `docs/models/ideal-gas.md`.
+//! Model cards: `docs/models/iapws95-water.md`, `docs/models/ice-ih.md`,
+//! `docs/models/water-phases.md`, `docs/models/ideal-gas.md`.
 
 pub mod fluid;
 pub mod helmholtz;
 pub mod iapws95;
+pub mod ice;
 pub mod ideal_gas;
+pub mod phase;
+mod solve;
 
 pub use fluid::{
     Equilibrium, HelmholtzFluid, Region, Saturation, State, ThermoError, TwoPhase, Validity,
