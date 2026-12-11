@@ -7,6 +7,7 @@ members = [
     "crates/verify",
     "crates/mechanics",
     "crates/thermo",
+    "crates/chemistry",
 ]
 
 [workspace.package]
@@ -36,3 +37,9 @@ needless_range_loop = "allow"
 # No fast-math style reordering exists in Rust by default; keep it that way.
 # Determinism notes live in docs/determinism.md.
 debug = 1
+
+# Chemistry tests integrate stiff kinetics with finite-difference
+# Jacobians; unoptimised builds make them ~30x slower. Optimising this one
+# crate in dev/test builds changes no results (no fast-math in Rust).
+[profile.dev.package.worldsim-chemistry]
+opt-level = 2

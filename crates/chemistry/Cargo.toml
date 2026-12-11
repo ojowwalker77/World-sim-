@@ -1,0 +1,19 @@
+[package]
+name = "worldsim-chemistry"
+description = "Ideal-gas thermochemistry, chemical equilibrium and elementary reaction kinetics"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+worldsim-units.workspace = true
+worldsim-constants.workspace = true
+worldsim-integrate.workspace = true
+
+[dev-dependencies]
+worldsim-verify.workspace = true
+sha2 = "0.10"
+
+[lints]
+workspace = true
