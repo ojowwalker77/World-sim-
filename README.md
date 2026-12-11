@@ -74,7 +74,9 @@ Rayleigh–Bénard onset at Ra 1708.1 (theory 1707.76); heated-cavity Nusselt
 numbers within 0.2 % of de Vahl Davis (1983). Model card:
 `docs/models/boussinesq-flow.md`. Sub-grid turbulence for large-eddy
 simulation: Smagorinsky–Lilly with C_s from the Kolmogorov constant
-(`docs/models/les-smagorinsky.md`).
+(`docs/models/les-smagorinsky.md`). Ocean mode: salinity as a second
+tracer and in-situ TEOS-10 density (internal waves at depth follow the
+TEOS-10 buoyancy frequency at second order).
 
 **M3b Ice and phase changes** (`worldsim-thermo::ice`, `::phase`)
 

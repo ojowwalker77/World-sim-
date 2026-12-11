@@ -129,6 +129,115 @@ impl BoussinesqFluid {
     }
 }
 
+/// Buoyancy b = −g (ρ − ρ_ref)/ρ_ref of a fluid parcel, the only way the
+/// equation of state enters the Boussinesq equations (Vallis 2017, §2.4).
+/// Called on every cell at every Runge–Kutta stage, so it takes and returns
+/// plain SI values: temperature in K (Conservative Temperature for
+/// seawater), salinity as a mass fraction (kg/kg; zero when no salinity is
+/// carried), height z above the bottom of the domain in m; returns m s⁻².
+pub trait BuoyancyModel: Send + Sync {
+    /// b(T, S, z), m s⁻².
+    fn buoyancy_si(&self, temperature: f64, salinity: f64, z: f64) -> f64;
+}
+
+/// Linear equation of state ρ = ρ_ref [1 − α (T − T_ref) + β_S (S − S_ref)],
+/// so b = g [α (T − T_ref) − β_S (S − S_ref)] (Vallis 2017, §1.6.1;
+/// Gill, *Atmosphere–Ocean Dynamics*, Academic Press (1982), §3.7). The
+/// coefficients are those of the real fluid at the reference state, e.g.
+/// from TEOS-10 `density_alpha_beta` for seawater.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LinearEquationOfState {
+    g: f64,
+    alpha: f64,
+    beta_s: f64,
+    t_ref: f64,
+    s_ref: f64,
+}
+
+impl LinearEquationOfState {
+    /// From gravity, thermal expansion α, haline contraction β_S (per unit
+    /// mass fraction) and the reference temperature and salinity.
+    pub fn new(
+        g: Acceleration,
+        alpha: TemperatureCoefficient,
+        beta_s: Ratio,
+        t_ref: ThermodynamicTemperature,
+        s_ref: Ratio,
+    ) -> Self {
+        Self {
+            g: g.value,
+            alpha: alpha.value,
+            beta_s: beta_s.value,
+            t_ref: t_ref.value,
+            s_ref: s_ref.value,
+        }
+    }
+}
+
+impl BuoyancyModel for LinearEquationOfState {
+    #[inline]
+    fn buoyancy_si(&self, t: f64, s: f64, _z: f64) -> f64 {
+        self.g * (self.alpha * (t - self.t_ref) - self.beta_s * (s - self.s_ref))
+    }
+}
+
+/// Seawater by TEOS-10: buoyancy b = −g (ρ − ρ_ref)/ρ_ref with the in-situ
+/// density ρ(S_A, Θ, p) of the 75-term expression (Roquet et al., Ocean
+/// Model. 90, 29–43 (2015), doi:10.1016/j.ocemod.2015.04.002; IOC, SCOR &
+/// IAPSO, *TEOS-10 Manual* (2010)), from `worldsim_thermo::seawater`.
+/// The solver's temperature is Conservative Temperature Θ (K) and its
+/// salinity Absolute Salinity S_A (mass fraction). Pressure is the
+/// Boussinesq hydrostatic reference p = p_atm + ρ_ref g (z_surface − z),
+/// as in Boussinesq ocean models (Griffies, *Fundamentals of Ocean Climate
+/// Models*, Princeton (2004)): the depth-only part of ρ is balanced
+/// by the pressure, while the pressure dependence of α and β
+/// (thermobaricity) and the nonlinearity in Θ and S_A (cabbeling) are
+/// kept. The fit is valid for 0–42 g/kg, −5–40 °C, 0–100 MPa sea pressure;
+/// it is evaluated without range checks on the hot path.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Teos10Seawater {
+    g: f64,
+    rho_ref: f64,
+    p_surface: f64,
+    z_surface: f64,
+}
+
+impl Teos10Seawater {
+    /// Gravity, reference density, the height of the sea surface in the
+    /// domain's coordinates (z up from the bottom; the top of the domain
+    /// if it reaches the surface) and the surface pressure (standard
+    /// atmosphere, 101 325 Pa, if `None`).
+    pub fn new(
+        g: Acceleration,
+        rho_ref: MassDensity,
+        z_surface: Length,
+        p_surface: Option<Pressure>,
+    ) -> Self {
+        let p_surface = p_surface.unwrap_or_else(worldsim_constants::typed::standard_atmosphere);
+        assert!(g.value > 0.0 && rho_ref.value > 0.0 && p_surface.value > 0.0);
+        Self {
+            g: g.value,
+            rho_ref: rho_ref.value,
+            p_surface: p_surface.value,
+            z_surface: z_surface.value,
+        }
+    }
+
+    /// Reference (hydrostatic) pressure at height z, Pa.
+    #[inline]
+    pub fn pressure_si(&self, z: f64) -> f64 {
+        self.p_surface + self.rho_ref * self.g * (self.z_surface - z)
+    }
+}
+
+impl BuoyancyModel for Teos10Seawater {
+    #[inline]
+    fn buoyancy_si(&self, ct: f64, sa: f64, z: f64) -> f64 {
+        let rho = worldsim_thermo::seawater::roquet::density_si(sa, ct, self.pressure_si(z));
+        -self.g * (rho - self.rho_ref) / self.rho_ref
+    }
+}
+
 /// Smagorinsky–Lilly sub-grid-scale model for large-eddy simulation:
 /// the stresses of the unresolved eddies are modelled as an eddy viscosity
 ///
@@ -197,6 +306,15 @@ pub struct Boussinesq {
     cs_delta_sq: f64,
     /// Eddy viscosity ν_t at cell centres (with ghosts), m² s⁻¹.
     nut: Vec<f64>,
+    /// Equation of state; `None` is the linear-in-T law of `fluid`.
+    eos: Option<Box<dyn BuoyancyModel>>,
+    /// Buoyancy at cell centres (with ghosts), m s⁻².
+    buoy: Vec<f64>,
+    /// Salt diffusivity κ_S when salinity is carried, m² s⁻¹.
+    kappa_s: Option<f64>,
+    salt: Vec<f64>,
+    salt0: Vec<f64>,
+    rsalt: Vec<f64>,
     cfl: f64,
     t: f64,
     vel: [Vec<f64>; 3],
@@ -251,6 +369,12 @@ impl Boussinesq {
             sgs: None,
             cs_delta_sq: 0.0,
             nut: z(),
+            eos: None,
+            buoy: z(),
+            kappa_s: None,
+            salt: z(),
+            salt0: z(),
+            rsalt: z(),
             cfl: 0.5,
             t: 0.0,
             vel: [z(), z(), z()],
@@ -331,6 +455,41 @@ impl Boussinesq {
         self.sgs = Some(model);
         self.cs_delta_sq = (model.cs * delta).powi(2);
         self
+    }
+
+    /// Replaces the linear-in-T buoyancy of [`BoussinesqFluid`] by a general
+    /// equation of state.
+    pub fn with_equation_of_state(mut self, eos: impl BuoyancyModel + 'static) -> Self {
+        self.eos = Some(Box::new(eos));
+        self
+    }
+
+    /// Carries salinity S (mass fraction) as an active tracer with
+    /// molecular diffusivity κ_S, advected and diffused like temperature.
+    /// Walls are impermeable to salt (zero flux). Under LES the sub-grid
+    /// salt flux uses the same turbulent Prandtl (Schmidt) number as heat.
+    /// Set the field with [`Self::initialize_salinity`].
+    pub fn with_salinity(mut self, kappa_s: DiffusionCoefficient) -> Self {
+        assert!(kappa_s.value >= 0.0);
+        self.kappa_s = Some(kappa_s.value);
+        self
+    }
+
+    /// Sets salinity (mass fraction) at cell centres from a function of
+    /// position (m). Call after [`Self::initialize`].
+    pub fn initialize_salinity(&mut self, sal: impl Fn([f64; 3]) -> Ratio) {
+        assert!(self.kappa_s.is_some(), "call with_salinity first");
+        for k in 1..=self.n[2] {
+            for j in 1..=self.n[1] {
+                for i in 1..=self.n[0] {
+                    let p = [i, j, k];
+                    let centre = [0, 1, 2].map(|d| (p[d] as f64 - 0.5) * self.h[d]);
+                    let idx = self.id(p);
+                    self.salt[idx] = sal(centre).value;
+                }
+            }
+        }
+        self.fill_ghosts();
     }
 
     /// Sets a constant body force per unit mass.
@@ -446,7 +605,7 @@ impl Boussinesq {
                 let (g0, i1, ind, g1) = (base, base + s, base + nd * s, base + (nd + 1) * s);
                 if self.periodic(d) {
                     let [v0, v1, v2] = &mut self.vel;
-                    for f in [v0, v1, v2, &mut self.temp] {
+                    for f in [v0, v1, v2, &mut self.temp, &mut self.salt] {
                         f[g0] = f[ind];
                         f[g1] = f[i1];
                     }
@@ -469,6 +628,7 @@ impl Boussinesq {
                         Some(Thermal::Fixed(tw)) => 2.0 * tw.value - self.temp[inner],
                         _ => self.temp[inner],
                     };
+                    self.salt[g] = self.salt[inner];
                 }
             }
         }
@@ -537,6 +697,7 @@ impl Boussinesq {
         if self.sgs.is_some() {
             self.eddy_viscosity();
         }
+        self.buoyancy_field();
         let f = self.fluid;
         let s = self.stride;
         let h = self.h;
@@ -546,7 +707,7 @@ impl Boussinesq {
         for c in 0..3 {
             let mut out = std::mem::take(&mut self.rvel[c]);
             let v = &self.vel;
-            let t = &self.temp;
+            let b = &self.buoy;
             self.for_each(c, |k| {
                 let uc = &v[c];
                 let mut adv = 0.0;
@@ -594,33 +755,74 @@ impl Boussinesq {
                     r += self.sgs_stress_divergence(c, k, nut);
                 }
                 if c == 2 {
-                    r += f.g * f.beta * (0.5 * (t[k] + t[k + s[2]]) - f.t_ref);
+                    r += 0.5 * (b[k] + b[k + s[2]]);
                 }
                 out[k] = r;
             });
             self.rvel[c] = out;
         }
-        let mut out = std::mem::take(&mut self.rtemp);
-        let (v, t) = (&self.vel, &self.temp);
         let inv_prt = self.sgs.map_or(0.0, |m| 1.0 / m.prandtl_t);
+        let mut out = std::mem::take(&mut self.rtemp);
+        self.scalar_rhs(&self.temp, f.kappa, inv_prt, sgs_nut, &mut out);
+        self.rtemp = out;
+        if let Some(kappa_s) = self.kappa_s {
+            let mut out = std::mem::take(&mut self.rsalt);
+            self.scalar_rhs(&self.salt, kappa_s, inv_prt, sgs_nut, &mut out);
+            self.rsalt = out;
+        }
+        self.nut = nut_store;
+    }
+
+    /// Buoyancy at every cell centre, ghosts included (their T and S are
+    /// already set by the boundary conditions).
+    fn buoyancy_field(&mut self) {
+        let f = self.fluid;
+        let (hz, sz) = (self.h[2], self.stride[2]);
+        let mut b = std::mem::take(&mut self.buoy);
+        match &self.eos {
+            None => {
+                for (bk, &tk) in b.iter_mut().zip(&self.temp) {
+                    *bk = f.g * f.beta * (tk - f.t_ref);
+                }
+            }
+            Some(eos) => {
+                for (k, bk) in b.iter_mut().enumerate() {
+                    let z = ((k / sz) as f64 - 0.5) * hz;
+                    *bk = eos.buoyancy_si(self.temp[k], self.salt[k], z);
+                }
+            }
+        }
+        self.buoy = b;
+    }
+
+    /// Advection–diffusion right-hand side of a cell-centred scalar `q`
+    /// with molecular diffusivity `kappa` and, under LES, eddy diffusivity
+    /// ν_t / Pr_t (averaged to faces).
+    fn scalar_rhs(
+        &self,
+        q: &[f64],
+        kappa: f64,
+        inv_prt: f64,
+        nut: Option<&[f64]>,
+        out: &mut [f64],
+    ) {
+        let (v, s, h) = (&self.vel, self.stride, self.h);
+        let active = [0, 1, 2].map(|d| self.n[d] > 1);
         self.for_each(3, |k| {
             let mut r = 0.0;
             for d in (0..3).filter(|&d| active[d]) {
-                let hi = v[d][k] * 0.5 * (t[k] + t[k + s[d]]);
-                let lo = v[d][k - s[d]] * 0.5 * (t[k - s[d]] + t[k]);
+                let hi = v[d][k] * 0.5 * (q[k] + q[k + s[d]]);
+                let lo = v[d][k - s[d]] * 0.5 * (q[k - s[d]] + q[k]);
                 r += -(hi - lo) / h[d]
-                    + f.kappa * (t[k + s[d]] - 2.0 * t[k] + t[k - s[d]]) / (h[d] * h[d]);
-                if let Some(nut) = sgs_nut {
-                    // κ_t on the faces: mean of the two cell values.
+                    + kappa * (q[k + s[d]] - 2.0 * q[k] + q[k - s[d]]) / (h[d] * h[d]);
+                if let Some(nut) = nut {
                     let kh = 0.5 * (nut[k] + nut[k + s[d]]) * inv_prt;
                     let kl = 0.5 * (nut[k - s[d]] + nut[k]) * inv_prt;
-                    r += (kh * (t[k + s[d]] - t[k]) - kl * (t[k] - t[k - s[d]])) / (h[d] * h[d]);
+                    r += (kh * (q[k + s[d]] - q[k]) - kl * (q[k] - q[k - s[d]])) / (h[d] * h[d]);
                 }
             }
             out[k] = r;
         });
-        self.rtemp = out;
-        self.nut = nut_store;
     }
 
     /// Resolved strain rate S_cd (c ≠ d) on the edge at the upper c-face
@@ -740,7 +942,12 @@ impl Boussinesq {
             });
         }
         let diff = 2.0
-            * (self.fluid.nu.max(self.fluid.kappa) + nut_max)
+            * (self
+                .fluid
+                .nu
+                .max(self.fluid.kappa)
+                .max(self.kappa_s.unwrap_or(0.0))
+                + nut_max)
             * active
                 .iter()
                 .map(|&d| 1.0 / (self.h[d] * self.h[d]))
@@ -755,6 +962,9 @@ impl Boussinesq {
             self.vel0[c].copy_from_slice(&self.vel[c]);
         }
         self.temp0.copy_from_slice(&self.temp);
+        if self.kappa_s.is_some() {
+            self.salt0.copy_from_slice(&self.salt);
+        }
         for (a, b) in [(0.0, 1.0), (0.75, 0.25), (1.0 / 3.0, 2.0 / 3.0)] {
             self.evaluate_rhs();
             for c in 0..3 {
@@ -767,6 +977,12 @@ impl Boussinesq {
             let (t0, r) = (&self.temp0, &self.rtemp);
             self.for_each(3, |k| t[k] = a * t0[k] + b * (t[k] + dt * r[k]));
             self.temp = t;
+            if self.kappa_s.is_some() {
+                let mut q = std::mem::take(&mut self.salt);
+                let (q0, r) = (&self.salt0, &self.rsalt);
+                self.for_each(3, |k| q[k] = a * q0[k] + b * (q[k] + dt * r[k]));
+                self.salt = q;
+            }
             self.fill_ghosts();
             self.project();
             self.fill_ghosts();
@@ -799,6 +1015,19 @@ impl Boussinesq {
     /// cells, whose mean with the adjacent cell is the wall value, K.
     pub fn temperature(&self, p: [usize; 3]) -> f64 {
         self.temp[self.id(p)]
+    }
+
+    /// Salinity (mass fraction) of cell `p`, 1-based, as for
+    /// [`Self::temperature`].
+    pub fn salinity(&self, p: [usize; 3]) -> f64 {
+        self.salt[self.id(p)]
+    }
+
+    /// ∫ S dV (salt mass per unit reference density), m³.
+    pub fn salt_content(&self) -> f64 {
+        let mut s = 0.0;
+        self.for_each(3, |k| s += self.salt[k]);
+        s * self.volume()
     }
 
     fn volume(&self) -> f64 {

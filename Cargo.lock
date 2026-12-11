@@ -256,6 +256,7 @@ dependencies = [
  "rayon",
  "rustfft",
  "worldsim-constants",
+ "worldsim-thermo",
  "worldsim-units",
  "worldsim-verify",
 ]
