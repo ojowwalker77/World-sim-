@@ -183,13 +183,25 @@ fn theta(t: f64) -> f64 {
     1.0 - t / CRITICAL_TEMPERATURE
 }
 
-fn saturation_pressure_aux_si(t: f64) -> f64 {
+pub(crate) fn saturation_pressure_aux_si(t: f64) -> f64 {
     let th = theta(t);
     let s: f64 = aux::A.iter().map(|&(a, e)| a * th.powf(e)).sum();
     CRITICAL_PRESSURE * (CRITICAL_TEMPERATURE / t * s).exp()
 }
 
-fn saturation_densities_aux_si(t: f64) -> (f64, f64) {
+/// The auxiliary vapour pressure and its slope dp_σ/dT (Pa, Pa/K):
+/// ln p_σ = ln p_c + (T_c/T) S(θ), θ = 1 − T/T_c, so
+/// d ln p_σ/dT = −(T_c/T²) S − S′(θ)/T.
+pub(crate) fn saturation_pressure_aux_slope_si(t: f64) -> (f64, f64) {
+    let th = theta(t);
+    let s: f64 = aux::A.iter().map(|&(a, e)| a * th.powf(e)).sum();
+    let ds: f64 = aux::A.iter().map(|&(a, e)| a * e * th.powf(e - 1.0)).sum();
+    let p = CRITICAL_PRESSURE * (CRITICAL_TEMPERATURE / t * s).exp();
+    let dlnp = -CRITICAL_TEMPERATURE / (t * t) * s - ds / t;
+    (p, p * dlnp)
+}
+
+pub(crate) fn saturation_densities_aux_si(t: f64) -> (f64, f64) {
     let th = theta(t);
     let l: f64 = 1.0 + aux::B.iter().map(|&(b, e)| b * th.powf(e)).sum::<f64>();
     let v: f64 = aux::C.iter().map(|&(c, e)| c * th.powf(e)).sum();
