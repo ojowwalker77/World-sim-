@@ -1,0 +1,18 @@
+[package]
+name = "worldsim-mechanics"
+description = "Classical mechanics models with analytic reference solutions"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+worldsim-units.workspace = true
+worldsim-constants.workspace = true
+worldsim-integrate.workspace = true
+
+[dev-dependencies]
+worldsim-verify.workspace = true
+
+[lints]
+workspace = true

@@ -17,8 +17,22 @@ data. See the [architecture and roadmap proposal](https://claude.ai/artifact/5on
 | `worldsim-units` | SI quantities with compile-time dimensional analysis, built on [`uom`](https://docs.rs/uom). Adding metres to seconds is a compile error. |
 | `worldsim-constants` | All 355 CODATA 2022 recommended values, generated at build time from the NIST data file, with uncertainties. The seven SI defining constants, exact derived constants at full `f64` precision, and typed versions of the common ones. |
 
-Next: **M1** integrators (Störmer–Verlet, Yoshida 4, RK4, Dormand–Prince 5(4))
-and the verification harness.
+**M1 Integrators and verification harness**
+
+| Crate | What it does |
+| --- | --- |
+| `worldsim-integrate` | Störmer–Verlet (order 2, symplectic), Yoshida 4 (order 4, symplectic), classical RK4, and adaptive Dormand–Prince 5(4) with error control. Each declares its order, symplecticity and reversibility. |
+| `worldsim-verify` | Observed convergence order and drift analysis of conserved quantities. |
+| `worldsim-mechanics` | Harmonic oscillator and Kepler two-body models with exact solutions. Model cards in `docs/models/`. |
+
+M1 gate: observed order matches declared order for every method; Verlet energy
+error stays bounded over 10⁶ steps while RK4 measurably drifts; Kepler
+angular momentum conserved to 10⁻¹¹ over 1000 orbits; Verlet is
+time-reversible; adaptive DOPRI converges with tolerance; runs are bitwise
+deterministic.
+
+Next: **M2** classical mechanics and gravity (N-body, rigid bodies), validated
+against JPL Horizons.
 
 ## Build and test
 
@@ -44,6 +58,9 @@ The M0 gate, all checked in CI:
 ```
 crates/units       SI quantity types
 crates/constants   CODATA 2022 table, defining and derived constants
+crates/integrate   ODE integrators with declared properties
+crates/verify      convergence-order and drift analysis
+crates/mechanics   oscillator and Kepler models with exact solutions
   data/            vendored NIST listing (see data/README.md)
 docs/              engineering rules, model-card template, determinism notes
 ```

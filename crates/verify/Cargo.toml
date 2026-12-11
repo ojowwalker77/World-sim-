@@ -1,0 +1,12 @@
+[package]
+name = "worldsim-verify"
+description = "Verification tools: observed convergence order and invariant drift"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

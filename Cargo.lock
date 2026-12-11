@@ -120,8 +120,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "worldsim-integrate"
+version = "0.1.0"
+dependencies = [
+ "worldsim-verify",
+]
+
+[[package]]
+name = "worldsim-mechanics"
+version = "0.1.0"
+dependencies = [
+ "worldsim-constants",
+ "worldsim-integrate",
+ "worldsim-units",
+ "worldsim-verify",
+]
+
+[[package]]
 name = "worldsim-units"
 version = "0.1.0"
 dependencies = [
  "uom",
 ]
+
+[[package]]
+name = "worldsim-verify"
+version = "0.1.0"
