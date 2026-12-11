@@ -43,6 +43,7 @@
 //! Model card: `docs/models/boussinesq-flow.md`.
 
 use crate::poisson::{Poisson, PoissonBc};
+use worldsim_units::derived::RossbyParameter;
 use worldsim_units::prelude::*;
 use worldsim_units::si::{time::second, velocity::meter_per_second};
 
@@ -141,6 +142,9 @@ pub struct Boussinesq {
     fluid: BoussinesqFluid,
     /// 2Ω, s⁻¹.
     two_omega: [f64; 3],
+    /// β-plane: the vertical Coriolis parameter is 2Ω_z + β (y − y_ref).
+    beta: f64,
+    y_ref: f64,
     /// Body force per unit mass, m s⁻².
     force: [f64; 3],
     cfl: f64,
@@ -191,6 +195,8 @@ impl Boussinesq {
             sides,
             fluid,
             two_omega: [0.0; 3],
+            beta: 0.0,
+            y_ref: 0.0,
             force: [0.0; 3],
             cfl: 0.5,
             t: 0.0,
@@ -220,6 +226,38 @@ impl Boussinesq {
     pub fn with_rotation(mut self, omega: [AngularVelocity; 3]) -> Self {
         self.two_omega = omega.map(|o| 2.0 * o.value);
         self
+    }
+
+    /// β-plane approximation: the vertical component of the Coriolis
+    /// parameter varies linearly with the northward coordinate,
+    /// f(y) = 2Ω_z + β (y − y_ref), where 2Ω_z is set by
+    /// [`Self::with_rotation`]. This is the first-order Taylor expansion of
+    /// f = 2Ω sin φ about the reference latitude φ₀, with
+    /// β = 2Ω cos φ₀ / a for a planet of radius a; it is the simplest model
+    /// that carries Rossby waves and western boundary currents (Rossby et
+    /// al., J. Mar. Res. 2, 38–55 (1939); Vallis (2017) §2.3.2). As usual
+    /// only the vertical component varies; the horizontal component of Ω
+    /// stays constant. The y direction must be bounded by walls.
+    ///
+    /// Discretely, the u equation uses the average of f v over the four
+    /// neighbouring v faces and the v equation uses f at its own face times
+    /// the averaged u, so the Coriolis force still does no work (Sadourny,
+    /// J. Atmos. Sci. 32, 680–689 (1975),
+    /// doi:10.1175/1520-0469(1975)032<0680:TDOFDM>2.0.CO;2).
+    pub fn with_beta_plane(mut self, beta: RossbyParameter, y_ref: Length) -> Self {
+        assert!(
+            !self.periodic(1),
+            "a β-plane needs walls in y: f(y) is not periodic"
+        );
+        self.beta = beta.value;
+        self.y_ref = y_ref.value;
+        self
+    }
+
+    /// 2Ω_z + β (y − y_ref) on the v face of row `j` (at y = j Δy).
+    #[inline]
+    fn f_at_v_row(&self, j: usize) -> f64 {
+        self.two_omega[2] + self.beta * (j as f64 * self.h[1] - self.y_ref)
     }
 
     /// Sets a constant body force per unit mass.
@@ -457,7 +495,22 @@ impl Boussinesq {
                 };
                 let (a1, a2) = ((c + 1) % 3, (c + 2) % 3);
                 let to = self.two_omega;
-                let cor = to[a1] * avg(a2) - to[a2] * avg(a1);
+                let cor = if self.beta == 0.0 || c == 2 {
+                    to[a1] * avg(a2) - to[a2] * avg(a1)
+                } else {
+                    let j = (k / s[1]) % (self.n[1] + 2);
+                    if c == 0 {
+                        // 2Ω_y w − ⟨f v⟩ over the four v faces (rows j−1, j).
+                        let (fj, fm) = (self.f_at_v_row(j), self.f_at_v_row(j - 1));
+                        let fv = 0.25
+                            * (fj * (v[1][k] + v[1][k + s[0]])
+                                + fm * (v[1][k - s[1]] + v[1][k - s[1] + s[0]]));
+                        to[1] * avg(2) - fv
+                    } else {
+                        // f(y_j) ⟨u⟩ − 2Ω_x w.
+                        self.f_at_v_row(j) * avg(0) - to[0] * avg(2)
+                    }
+                };
                 let mut r = -adv + f.nu * lap - cor + self.force[c];
                 if c == 2 {
                     r += f.g * f.beta * (0.5 * (t[k] + t[k + s[2]]) - f.t_ref);
@@ -488,7 +541,12 @@ impl Boussinesq {
     /// Tadmor 2001), so CFL ≤ 1 is safe.
     pub fn stable_time_step(&self) -> Time {
         let active: Vec<usize> = (0..3).filter(|&d| self.n[d] > 1).collect();
-        let rot = self.two_omega.iter().map(|o| o * o).sum::<f64>().sqrt();
+        let fz = self
+            .f_at_v_row(0)
+            .abs()
+            .max(self.f_at_v_row(self.n[1]).abs());
+        let to = self.two_omega;
+        let rot = (to[0] * to[0] + to[1] * to[1] + fz * fz).sqrt();
         let mut adv: f64 = 0.0;
         self.for_each(3, |k| {
             let a: f64 = active

@@ -32,6 +32,14 @@ Dimensionless groups: Ra = gβΔT L³/(νκ), Pr = ν/κ, Re = UL/ν, Rossby
 Ro = U/(fL) and Ekman E = ν/(fL²) with f = 2Ω·ẑ. The centrifugal
 acceleration is absorbed into effective gravity (Vallis 2017, §2.1).
 
+β-plane (optional): with x east and y north, the vertical Coriolis parameter
+varies linearly in y, f(y) = f₀ + β (y − y_ref), the first-order expansion
+of f = 2Ω sin φ about latitude φ₀ with f₀ = 2Ω sin φ₀ and
+β = 2Ω cos φ₀ / a (a: planet radius; Earth at 45°: β ≈ 1.6 × 10⁻¹¹ m⁻¹ s⁻¹).
+The horizontal component of Ω stays constant, as is standard. It requires
+walls in y. Validity: north–south extent L ≪ a, so that βL ≪ f₀ away
+from the equator (Vallis 2017, §2.3.2).
+
 ## Sources
 - Oberbeck, *Ann. Phys.* 243, 271–292 (1879); Boussinesq, *Théorie
   analytique de la chaleur*, vol. 2 (1903). Validity analysis: Spiegel &
@@ -46,6 +54,10 @@ acceleration is absorbed into effective gravity (Vallis 2017, §2.1).
 - Energy-neutral Coriolis averaging on the C grid: Arakawa & Lamb,
   *Methods Comput. Phys.* 17, 173–265 (1977),
   doi:10.1016/B978-0-12-460817-7.50009-4.
+- β-plane and Rossby waves: Rossby et al., *J. Mar. Res.* 2, 38–55 (1939);
+  Pedlosky, *Geophysical Fluid Dynamics*, 2nd ed., Springer (1987), §§3.17–3.18;
+  Vallis (2017) §§2.3.2, 6.4. Energy-conserving C-grid Coriolis with
+  variable f: Sadourny, *J. Atmos. Sci.* 32, 680–689 (1975).
 - ABC (Beltrami) flow: Dombre et al., *J. Fluid Mech.* 167, 353–391 (1986),
   doi:10.1017/S0022112086002859.
 - Conservative central differences: Morinishi, Lund, Vasilyev & Moin,
@@ -103,10 +115,13 @@ Staggered MAC grid in 3-D, second-order central differences in divergence form,
 SSP-RK3 in time with an exact projection after each stage (fast
 DCT/FFT diagonalisation of the discrete Laplacian, O(n³ log n) per solve;
 about 0.12 s for a 128³ grid on 4 cores).
-Coriolis terms use four-point averages of the other components (C grid).
+Coriolis terms use four-point averages of the other components (C grid);
+with a β-plane, the u equation averages the product f v over the four
+neighbouring v faces and the v equation multiplies the averaged u by f at
+its own face, which keeps the Coriolis force energy-neutral.
 Walls: no-slip (optionally moving) or free-slip, isothermal or adiabatic;
 or periodic. Time step:
-Δt = CFL / max(Σ_d |u_d|/Δx_d + |2Ω|, 2 max(ν, κ) Σ_d Δx_d⁻²).
+Δt = CFL / max(Σ_d |u_d|/Δx_d + |2Ω| (largest over the domain), 2 max(ν, κ) Σ_d Δx_d⁻²).
 Central differencing of advection is non-dissipative: the cell Péclet and
 Reynolds numbers must stay order one or the solution oscillates, so the
 grid must resolve the boundary layers.
@@ -121,14 +136,16 @@ grid must resolve the boundary layers.
 | Inertial oscillation, one period | u = U cos ft, v = −U sin ft | order 2.8–3.3 in Δt | pass (2.98, 3.00) |
 | Ekman spiral, no-slip bottom, free-slip lid at 5δ | exact finite-depth Ekman solution (checked against the classical spiral) | order 1.8–2.3 | pass (1.89, 1.95) |
 | Rotation does no work (3-D, inviscid) | energy-neutral Coriolis | KE loss ∝ Δt³ (ratio > 6.5) | pass (7.98) |
+| Nonlinear Rossby wave on a β-plane, free-slip channel, 32×16–128×64, half a period | exact ψ = A sin(ly) cos(kx − ωt), ω = −βk/(k²+l²), flow speed = phase speed | order 1.85–2.3, fine-grid error < 2 % of A | pass (1.99, 2.00; 0.44 %) |
+| β-plane Coriolis does no work (3-D, inviscid, walls in y) | energy-neutral Coriolis | KE loss ∝ Δt³ (ratio > 6.5) | pass (7.91) |
 | Taylor–Green vortex, 16²–64² | Taylor & Green (1937) exact | order 1.9–2.2 | pass (1.97, 1.99) |
 | Lid-driven cavity Re 100, 64² | Ghia, Ghia & Shin (1982) Table I | 0.005 U | pass (0.0038) |
 | Rayleigh–Bénard onset, rigid plates | Ra_c = 1707.762 (Reid & Harris 1958; Chandrasekhar 1961) | each grid 1 %, extrapolated 0.3 % | pass (1693.0, 1699.6 → 1708.1) |
 | Heated square cavity, Pr 0.71, Ra 10³/10⁴/10⁵ | de Vahl Davis (1983), Nu 1.118/2.243/4.519 | fine grid 3 %, extrapolated 0.5 % | pass (1.1176, 2.2392, 4.5112) |
 
 ## Known limitations
-- Cartesian box with constant Ω (f-plane); β-plane and spherical
-  geometry come next for basin- and planet-scale flow.
+- Cartesian box: f-plane or β-plane. Planet-scale flow needs spherical
+  geometry (latitude–longitude or cubed-sphere grids), not yet built.
 - Constant properties; the equation of state is linearised in T only (no
   salinity yet; seawater needs TEOS-10).
 - Uniform grids only: the fast Poisson solver needs constant spacing per

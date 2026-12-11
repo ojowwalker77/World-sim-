@@ -65,9 +65,10 @@ order; Taylor–Green viscous decay; lid-driven cavity within 0.004 U of Ghia
 et al. (1982); mass, momentum and energy conserved to 10⁻¹³.
 
 Slow flows (`worldsim_fluids::boussinesq`): 3-D incompressible Navier–Stokes
-with Boussinesq buoyancy and planetary rotation, the model for water and air
+with Boussinesq buoyancy and planetary rotation (f- or β-plane), the model for water and air
 well below the speed of sound. Exact 3-D Beltrami flow and Ekman spiral at
-second order; inertial oscillations with the exact period; Taylor–Green
+second order; a nonlinear Rossby wave on a β-plane at second order;
+inertial oscillations with the exact period; Taylor–Green
 vortex at second order; Ghia cavity within 0.004 U;
 Rayleigh–Bénard onset at Ra 1708.1 (theory 1707.76); heated-cavity Nusselt
 numbers within 0.2 % of de Vahl Davis (1983). Model card:

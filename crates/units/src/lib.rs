@@ -73,6 +73,9 @@ pub mod derived {
     pub type JouleThomsonCoefficient = Q<P1, N1, P2, Z0, P1, Z0, Z0>;
     /// Pressure per temperature, Pa K⁻¹ = kg m⁻¹ s⁻² K⁻¹ ((∂p/∂T)_v).
     pub type PressureCoefficient = Q<N1, P1, N2, Z0, N1, Z0, Z0>;
+    /// Reciprocal length times reciprocal time, m⁻¹ s⁻¹ (Rossby parameter
+    /// β = df/dy).
+    pub type RossbyParameter = Q<N1, Z0, N1, Z0, Z0, Z0, Z0>;
 }
 
 #[cfg(test)]
