@@ -41,7 +41,14 @@ modelled separately, every planet lands within 0.7 km of JPL's position
 modelled yet). Without relativity, Mercury is off by 49 km, as theory predicts.
 Model card: `docs/models/nbody-gravity.md`.
 
-Next: **M2b** rigid-body rotation (Euler's equations), then **M3** thermodynamics.
+**M2b Rigid-body rotation** (`worldsim-mechanics::rigid`)
+
+Torque-free rigid bodies via Euler's equations and a symplectic splitting
+integrator that keeps |L| and the rotation matrix exact. Verified against the
+symmetric-top and Jacobi-elliptic exact solutions, and reproduces the
+intermediate-axis (Dzhanibekov) flip. Model card: `docs/models/rigid-body.md`.
+
+Next: **M3** thermodynamics (ideal gas, heat conduction, IAPWS-95 water).
 
 ## Build and test
 
