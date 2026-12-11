@@ -135,3 +135,34 @@ fn lac_du_bonnet_data_are_consistent() {
     assert_eq!(rocks().len(), 1);
     let _: Pressure = r.ucs.value;
 }
+
+/// The fracture-toughness table is transcribed in SI, every row has a
+/// positive mean with scatter below 10 % of it, and the summary of the
+/// source (p. XIII) rounds each to the value quoted there.
+#[test]
+fn fracture_toughness_rows_match_source_summary() {
+    use worldsim_solids::materials::fracture_toughness_backers_2004;
+    let rows = fracture_toughness_backers_2004();
+    // Backers (2004) summary, p. XIII, order: sandstone, limestone,
+    // marble, diorite, Mizunami granite, Aue granite.
+    let summary = [
+        ("Flechtingen", 1.2),
+        ("Rüdersdorf", 1.1),
+        ("Carrara", 2.4),
+        ("Äspö", 3.8),
+        ("Mizunami", 2.4),
+        ("Aue", 1.6),
+    ];
+    assert_eq!(rows.len(), summary.len());
+    for (key, k) in summary {
+        let r = rows.iter().find(|r| r.rock.contains(key)).unwrap();
+        assert!(
+            ((r.k_ic / 1e6) - k).abs() <= 0.05 + 1e-12,
+            "{}: {}",
+            r.rock,
+            r.k_ic
+        );
+        assert!(r.scatter > 0.0 && r.scatter < 0.1 * r.k_ic);
+        assert!(r.tests >= 4);
+    }
+}
