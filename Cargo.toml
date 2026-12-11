@@ -8,6 +8,7 @@ members = [
     "crates/mechanics",
     "crates/thermo",
     "crates/fluids",
+    "crates/chemistry",
 ]
 
 [workspace.package]
@@ -42,3 +43,9 @@ debug = 1
 # optimise this one crate in test builds to keep them to about a minute.
 [profile.dev.package.worldsim-fluids]
 opt-level = 3
+
+# Chemistry tests integrate stiff kinetics with finite-difference
+# Jacobians; unoptimised builds make them ~30x slower. Optimising this one
+# crate in dev/test builds changes no results (no fast-math in Rust).
+[profile.dev.package.worldsim-chemistry]
+opt-level = 2
