@@ -186,3 +186,12 @@ scheme is stable or unstable exactly as Giles's analysis predicts (growth
 factor within 3 %); ice melted from below by a 4 °C plate matches the
 Neumann solution (in mass coordinates, exact despite the 9 % density
 change) to 0.3 % in melt, converging at first order.
+
+**M7b Thermal stress** (`worldsim-coupling::thermoelastic`)
+
+Transient conduction feeding quasi-static thermoelastic stress on the
+`worldsim-solids` finite elements, with the dropped strain-heating and
+inertia terms checked to be negligible. Gate: a fused-silica rod quenched
+from 200 °C converges at O(h²) to the Timoshenko–Goodier/Bessel-series
+stresses (1e-5 of αEΔT/(1−ν) on the finest grid). Model card:
+`docs/models/thermal-shock.md`.

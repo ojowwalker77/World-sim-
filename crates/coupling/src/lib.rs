@@ -20,8 +20,13 @@
 //!   conservative enthalpy method in mass (Lagrangian) coordinates, coupled
 //!   to real equations of state (IAPWS-06 ice, IAPWS-95 water). Model card:
 //!   `stefan-melting.md`.
+//! - [`thermoelastic`]: transient heat conduction feeding quasi-static
+//!   thermal stress in the `worldsim-solids` finite elements, with checks
+//!   that the dropped coupling and inertia terms are negligible. Model
+//!   card: `thermal-shock.md`.
 //! - [`analytic`]: exact solutions used as references (two bodies in
-//!   contact, the two-phase Neumann solution) and the error function.
+//!   contact, the two-phase Neumann solution, the quenched cylinder) and
+//!   the error and Bessel functions.
 //!
 //! Kernels work in coherent SI base units on `f64` (K, W m⁻¹ K⁻¹, kg m⁻³,
 //! J kg⁻¹ K⁻¹, s, m, J m⁻², W m⁻²); typed constructors convert from
@@ -33,3 +38,4 @@ pub mod conduction;
 pub mod interface;
 pub mod phase_change;
 pub mod splitting;
+pub mod thermoelastic;
