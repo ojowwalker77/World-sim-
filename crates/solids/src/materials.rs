@@ -493,3 +493,60 @@ pub fn lac_du_bonnet_granite() -> Rock {
 pub fn rocks() -> Vec<Rock> {
     vec![lac_du_bonnet_granite()]
 }
+
+/// A measured mode I fracture toughness K_IC.
+///
+/// K_IC has units of Pa·m^½, for which `worldsim-units` has no quantity
+/// type; values are stored in SI (Pa·m^½) as plain `f64`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FractureToughness {
+    /// Rock name and locality as printed by the source.
+    pub rock: &'static str,
+    /// Mean K_IC in Pa·m^½.
+    pub k_ic: f64,
+    /// The "±" printed next to the mean, in Pa·m^½. The source does not
+    /// define the statistic, so it is not labelled a standard deviation.
+    pub scatter: f64,
+    /// Number of specimens.
+    pub tests: u32,
+    /// Test method and conditions.
+    pub method: &'static str,
+    /// Where it comes from.
+    pub source: Source,
+}
+
+const BACKERS_2004: Source = Source {
+    citation: "Backers, T. (2004). Fracture Toughness Determination and Micromechanics of \
+               Rock Under Mode I and Mode II Loading. Dr. rer. nat. dissertation, \
+               Universität Potsdam (GFZ Potsdam). Tab. 4-2, p. 24.",
+    locator: "https://publishup.uni-potsdam.de/files/210/backers.pdf",
+};
+
+/// ISRM Chevron Bend, ambient laboratory conditions, no confining pressure;
+/// K_IC corrected for non-linearity with the plasticity factor p (ISRM
+/// 1988), which the thesis tabulates as K_IC.
+const BACKERS_METHOD: &str = "ISRM Chevron Bend (CB), ambient, non-linearity corrected (K_cIC)";
+
+/// Mode I fracture toughness of six rocks measured by Backers (2004),
+/// Table 4-2. For Flechtingen sandstone the thesis text (Sec. 4.2.2)
+/// states the uncorrected value is 0.66 ± 0.03 MPa·m^½ and the corrected
+/// one 1.15 ± 0.05, which is the value tabulated; the other rows are the
+/// same corrected quantity.
+pub fn fracture_toughness_backers_2004() -> Vec<FractureToughness> {
+    let row = |rock, k: f64, pm: f64, n| FractureToughness {
+        rock,
+        k_ic: k * 1e6,
+        scatter: pm * 1e6,
+        tests: n,
+        method: BACKERS_METHOD,
+        source: BACKERS_2004,
+    };
+    vec![
+        row("Äspö diorite (Sweden)", 3.83, 0.03, 4),
+        row("Aue granite (Germany)", 1.60, 0.13, 5),
+        row("Mizunami granite (Japan)", 2.38, 0.12, 6),
+        row("Carrara marble (Italy)", 2.44, 0.07, 5),
+        row("Flechtingen sandstone (Germany)", 1.15, 0.05, 5),
+        row("Rüdersdorf limestone (Germany)", 1.12, 0.06, 4),
+    ]
+}

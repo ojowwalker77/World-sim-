@@ -20,6 +20,7 @@ not used. Where a value is quoted from a secondary document, both are named.
 | formula weights 60.084, 100.087, 58.442 g mol⁻¹ | Robertson & Hemingway 1995, USGS OFR 95-622, Table 5 | Robie & Hemingway 1995, USGS Bulletin 2131 |
 | Lac du Bonnet granite ρ, E, ν, V_P, V_S, σ_ci, σ_cd (130 m) | Eberhardt, Stead & Stimpson 1999, Can. Geotech. J. 36, 239, Tables 4–6 (UBC PDF) | same |
 | Lac du Bonnet granite UCS 206.9 MPa | Szczepanik et al. 2003, ISRM Congress, Table I (UBC PDF) | Eberhardt et al. 1998 |
+| Mode I K_IC of Äspö diorite, Aue and Mizunami granite, Carrara marble, Flechtingen sandstone, Rüdersdorf limestone (MPa m^½, ±, n) | Backers 2004, Potsdam dissertation, Tab. 4-2 p. 24 (publishup.uni-potsdam.de PDF); sandstone corrected/uncorrected values from Sec. 4.2.2 p. 25 | same (ISRM Chevron Bend) |
 
 Unit conversions: 1 mcal cm⁻¹ s⁻¹ K⁻¹ = 0.4184 W m⁻¹ K⁻¹ (thermochemical
 calorie, 4.184 J exactly); 10¹² dyn cm⁻² = 100 GPa; g cm⁻³ = 1000 kg m⁻³.

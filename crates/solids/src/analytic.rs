@@ -243,6 +243,26 @@ impl Hertz {
     }
 }
 
+/// Mode I stress intensity factor of a centre crack of length 2a in a strip
+/// of width 2b under remote tension σ (infinite length):
+/// K_I = σ √(πa) F(a/b), F = [1 − 0.025 (a/b)² + 0.06 (a/b)⁴] √sec(πa/2b),
+/// accurate to 0.1 % for any a/b (Tada, Paris & Irwin, *The Stress
+/// Analysis of Cracks Handbook*, 3rd ed., ASME 2000, Part II, centre crack
+/// in a strip; after Feddersen 1966 and Isida 1965).
+pub fn k_center_crack_strip(sigma: f64, a: f64, b: f64) -> f64 {
+    let x = a / b;
+    let f = (1.0 - 0.025 * x * x + 0.06 * x.powi(4))
+        * (1.0 / (std::f64::consts::PI * x / 2.0).cos()).sqrt();
+    sigma * (std::f64::consts::PI * a).sqrt() * f
+}
+
+/// Griffith–Irwin fracture stress of a centre crack 2a in an infinite plate:
+/// σ_f = K_Ic / √(πa) (Griffith, *Phil. Trans. R. Soc. A* 221, 163 (1921);
+/// Irwin 1957).
+pub fn griffith_stress(k_ic: f64, a: f64) -> f64 {
+    k_ic / (std::f64::consts::PI * a).sqrt()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
