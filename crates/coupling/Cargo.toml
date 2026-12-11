@@ -1,0 +1,19 @@
+[package]
+name = "worldsim-coupling"
+description = "Multiphysics coupling: operator splitting, conservative interface exchange, conjugate heat transfer, phase change"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+worldsim-units.workspace = true
+worldsim-constants.workspace = true
+worldsim-thermo = { path = "../thermo" }
+
+[dev-dependencies]
+worldsim-verify.workspace = true
+worldsim-solids = { path = "../solids" }
+
+[lints]
+workspace = true
