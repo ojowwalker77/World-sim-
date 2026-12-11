@@ -53,6 +53,17 @@ reproduced to all nine printed digits; 265 states from 255 K to 1273 K and
 against finite differences at order 2; the first law closes around a cycle
 at order 4; Clausius–Clapeyron, Mayer and the virial limit hold.
 
+**M5 Fluids (compressible flow)**
+
+| Crate | What it does |
+| --- | --- |
+| `worldsim-fluids` | Conservative finite-volume solver for the compressible Euler and Navier–Stokes equations: HLLC fluxes, MUSCL reconstruction, SSP-RK3, Newtonian viscosity and Fourier conduction, with pluggable equation of state, transport and source terms. Exact Riemann solver as reference. Model card: `docs/models/compressible-flow.md`. |
+
+Fluids gate: Sod and Toro shock tubes converge to the exact Riemann solution;
+isentropic vortex at second order; Becker's exact viscous shock at second
+order; Taylor–Green viscous decay; lid-driven cavity within 0.004 U of Ghia
+et al. (1982); mass, momentum and energy conserved to 10⁻¹³.
+
 Next: **M2b** rigid-body rotation (Euler's equations), and M3 follow-ups: ice
 (IAPWS R10-06), a (ρ, u) flash for fluid solvers, and water transport
 properties.
@@ -85,6 +96,7 @@ crates/integrate   ODE integrators with declared properties
 crates/verify      convergence-order and drift analysis
 crates/mechanics   oscillator and Kepler models with exact solutions
 crates/thermo      equations of state: IAPWS-95 water, ideal gas
+crates/fluids      compressible Euler / Navier–Stokes finite-volume solver
   data/            vendored NIST listing (see data/README.md)
 tools/             reference-data generators (test oracles, not dependencies)
 docs/              engineering rules, model-card template, determinism notes

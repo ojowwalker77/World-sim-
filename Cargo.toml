@@ -7,6 +7,7 @@ members = [
     "crates/verify",
     "crates/mechanics",
     "crates/thermo",
+    "crates/fluids",
 ]
 
 [workspace.package]
@@ -36,3 +37,8 @@ needless_range_loop = "allow"
 # No fast-math style reordering exists in Rust by default; keep it that way.
 # Determinism notes live in docs/determinism.md.
 debug = 1
+
+# The flow solver's verification tests run long grid-refinement studies;
+# optimise this one crate in test builds to keep them to about a minute.
+[profile.dev.package.worldsim-fluids]
+opt-level = 3
