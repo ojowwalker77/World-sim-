@@ -129,6 +129,51 @@ impl BoussinesqFluid {
     }
 }
 
+/// Smagorinsky–Lilly sub-grid-scale model for large-eddy simulation:
+/// the stresses of the unresolved eddies are modelled as an eddy viscosity
+///
+/// ```text
+/// τ_ij − ⅓τ_kk δ_ij = −2 ν_t S_ij,   ν_t = (C_s Δ)² |S|,   |S| = (2 S_ij S_ij)^½
+/// ```
+///
+/// with the resolved strain rate S_ij = ½(∂u_i/∂x_j + ∂u_j/∂x_i) and filter
+/// width Δ (Smagorinsky, Mon. Weather Rev. 91, 99–164 (1963),
+/// doi:10.1175/1520-0493(1963)091<0099:GCEWTP>2.3.CO;2). The isotropic part
+/// of τ is absorbed into the pressure. The sub-grid heat flux is
+/// −κ_t ∇T with κ_t = ν_t / Pr_t.
+///
+/// Lilly (Proc. IBM Sci. Comput. Symp. Environ. Sci., 195–210 (1967))
+/// fixed C_s from turbulence theory: if the cutoff
+/// k_c = π/Δ lies in a Kolmogorov inertial range E(k) = C_K ε^{2/3} k^{−5/3},
+/// requiring the model to drain energy at the rate ε gives
+/// C_s = (1/π) (3 C_K / 2)^{−3/4} (Pope, *Turbulent Flows*, CUP (2000),
+/// §13.4.3). No constant is tuned to a flow.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Smagorinsky {
+    /// Smagorinsky coefficient C_s.
+    pub cs: f64,
+    /// Turbulent Prandtl number Pr_t = ν_t / κ_t.
+    pub prandtl_t: f64,
+}
+
+impl Smagorinsky {
+    /// Model with an explicit coefficient.
+    pub fn new(cs: f64, prandtl_t: f64) -> Self {
+        assert!(cs >= 0.0 && prandtl_t > 0.0);
+        Self { cs, prandtl_t }
+    }
+
+    /// Lilly's coefficient C_s = (1/π)(3 C_K / 2)^{−3/4} from the
+    /// three-dimensional Kolmogorov constant C_K.
+    pub fn lilly(kolmogorov_constant: f64, prandtl_t: f64) -> Self {
+        assert!(kolmogorov_constant > 0.0);
+        Self::new(
+            (1.5 * kolmogorov_constant).powf(-0.75) / std::f64::consts::PI,
+            prandtl_t,
+        )
+    }
+}
+
 /// Boussinesq flow solver on an `nx × ny × nz` staggered grid.
 ///
 /// Storage: every field is padded by one ghost layer, cells (i, j, k) with
@@ -147,6 +192,11 @@ pub struct Boussinesq {
     y_ref: f64,
     /// Body force per unit mass, m s⁻².
     force: [f64; 3],
+    /// Sub-grid model and (C_s Δ)², m².
+    sgs: Option<Smagorinsky>,
+    cs_delta_sq: f64,
+    /// Eddy viscosity ν_t at cell centres (with ghosts), m² s⁻¹.
+    nut: Vec<f64>,
     cfl: f64,
     t: f64,
     vel: [Vec<f64>; 3],
@@ -198,6 +248,9 @@ impl Boussinesq {
             beta: 0.0,
             y_ref: 0.0,
             force: [0.0; 3],
+            sgs: None,
+            cs_delta_sq: 0.0,
+            nut: z(),
             cfl: 0.5,
             t: 0.0,
             vel: [z(), z(), z()],
@@ -258,6 +311,26 @@ impl Boussinesq {
     #[inline]
     fn f_at_v_row(&self, j: usize) -> f64 {
         self.two_omega[2] + self.beta * (j as f64 * self.h[1] - self.y_ref)
+    }
+
+    /// Large-eddy simulation with the Smagorinsky–Lilly model. The filter
+    /// width is Δ = (Π_d Δx_d)^{1/m} over the m active directions
+    /// (Deardorff, J. Fluid Mech. 41, 453–480 (1970),
+    /// doi:10.1017/S0022112070000691) unless `filter_width` is given.
+    pub fn with_smagorinsky(mut self, model: Smagorinsky, filter_width: Option<Length>) -> Self {
+        let active: Vec<f64> = (0..3)
+            .filter(|&d| self.n[d] > 1)
+            .map(|d| self.h[d])
+            .collect();
+        let delta = filter_width.map(|l| l.value).unwrap_or_else(|| {
+            active
+                .iter()
+                .product::<f64>()
+                .powf(1.0 / active.len() as f64)
+        });
+        self.sgs = Some(model);
+        self.cs_delta_sq = (model.cs * delta).powi(2);
+        self
     }
 
     /// Sets a constant body force per unit mass.
@@ -461,10 +534,15 @@ impl Boussinesq {
 
     /// Right-hand sides of momentum (without pressure) and temperature.
     fn evaluate_rhs(&mut self) {
+        if self.sgs.is_some() {
+            self.eddy_viscosity();
+        }
         let f = self.fluid;
         let s = self.stride;
         let h = self.h;
         let active = [0, 1, 2].map(|d| self.n[d] > 1);
+        let nut_store = std::mem::take(&mut self.nut);
+        let sgs_nut = self.sgs.map(|_| nut_store.as_slice());
         for c in 0..3 {
             let mut out = std::mem::take(&mut self.rvel[c]);
             let v = &self.vel;
@@ -512,6 +590,9 @@ impl Boussinesq {
                     }
                 };
                 let mut r = -adv + f.nu * lap - cor + self.force[c];
+                if let Some(nut) = sgs_nut {
+                    r += self.sgs_stress_divergence(c, k, nut);
+                }
                 if c == 2 {
                     r += f.g * f.beta * (0.5 * (t[k] + t[k + s[2]]) - f.t_ref);
                 }
@@ -521,6 +602,7 @@ impl Boussinesq {
         }
         let mut out = std::mem::take(&mut self.rtemp);
         let (v, t) = (&self.vel, &self.temp);
+        let inv_prt = self.sgs.map_or(0.0, |m| 1.0 / m.prandtl_t);
         self.for_each(3, |k| {
             let mut r = 0.0;
             for d in (0..3).filter(|&d| active[d]) {
@@ -528,10 +610,104 @@ impl Boussinesq {
                 let lo = v[d][k - s[d]] * 0.5 * (t[k - s[d]] + t[k]);
                 r += -(hi - lo) / h[d]
                     + f.kappa * (t[k + s[d]] - 2.0 * t[k] + t[k - s[d]]) / (h[d] * h[d]);
+                if let Some(nut) = sgs_nut {
+                    // κ_t on the faces: mean of the two cell values.
+                    let kh = 0.5 * (nut[k] + nut[k + s[d]]) * inv_prt;
+                    let kl = 0.5 * (nut[k - s[d]] + nut[k]) * inv_prt;
+                    r += (kh * (t[k + s[d]] - t[k]) - kl * (t[k] - t[k - s[d]])) / (h[d] * h[d]);
+                }
             }
             out[k] = r;
         });
         self.rtemp = out;
+        self.nut = nut_store;
+    }
+
+    /// Resolved strain rate S_cd (c ≠ d) on the edge at the upper c-face
+    /// and upper d-face of cell `k`, s⁻¹.
+    #[inline]
+    fn edge_strain(&self, c: usize, d: usize, k: usize) -> f64 {
+        let (v, s, h) = (&self.vel, self.stride, self.h);
+        0.5 * ((v[c][k + s[d]] - v[c][k]) / h[d] + (v[d][k + s[c]] - v[d][k]) / h[c])
+    }
+
+    /// ν_t = (C_s Δ)² |S| at the centre of interior cell `k`. Off-diagonal
+    /// S_cd² is the mean over the four edges around the centre, so |S|² is
+    /// a sum of non-negative terms.
+    fn eddy_viscosity_at(&self, k: usize) -> f64 {
+        let (s, h) = (self.stride, self.h);
+        let active = [0, 1, 2].map(|d| self.n[d] > 1);
+        let mut s2 = 0.0;
+        for c in (0..3).filter(|&c| active[c]) {
+            let scc = (self.vel[c][k] - self.vel[c][k - s[c]]) / h[c];
+            s2 += scc * scc;
+        }
+        for c in 0..3 {
+            for d in (c + 1..3).filter(|&d| active[c] || active[d]) {
+                let e = |q: usize| self.edge_strain(c, d, q).powi(2);
+                let m = 0.25 * (e(k) + e(k - s[c]) + e(k - s[d]) + e(k - s[c] - s[d]));
+                s2 += 2.0 * m;
+            }
+        }
+        self.cs_delta_sq * (2.0 * s2).sqrt()
+    }
+
+    /// ν_t = (C_s Δ)² |S| at every cell centre, then ghosts from the
+    /// boundary conditions (periodic copy, or zero normal gradient at
+    /// walls).
+    fn eddy_viscosity(&mut self) {
+        let s = self.stride;
+        let mut nut = std::mem::take(&mut self.nut);
+        self.for_each(3, |k| nut[k] = self.eddy_viscosity_at(k));
+        for _ in 0..2 {
+            for d in 0..3 {
+                let (e1, e2) = ((d + 1) % 3, (d + 2) % 3);
+                let st = s[d];
+                let nd = self.n[d];
+                for b in 0..self.n[e2] + 2 {
+                    for a in 0..self.n[e1] + 2 {
+                        let mut p = [0; 3];
+                        p[e1] = a;
+                        p[e2] = b;
+                        let base = self.id(p);
+                        if self.periodic(d) {
+                            nut[base] = nut[base + nd * st];
+                            nut[base + (nd + 1) * st] = nut[base + st];
+                        } else {
+                            nut[base] = nut[base + st];
+                            nut[base + (nd + 1) * st] = nut[base + nd * st];
+                        }
+                    }
+                }
+            }
+        }
+        self.nut = nut;
+    }
+
+    /// Σ_d ∂_d(2 ν_t S_cd) on the c-face of cell `k`, m s⁻². In flux form,
+    /// so it conserves momentum, and its energy production
+    /// −Σ 2 ν_t S_cd S_cd is non-positive by summation by parts.
+    #[inline]
+    fn sgs_stress_divergence(&self, c: usize, k: usize, nut: &[f64]) -> f64 {
+        let (v, s, h) = (&self.vel, self.stride, self.h);
+        let mut r = 0.0;
+        for d in (0..3).filter(|&d| self.n[d] > 1) {
+            if d == c {
+                let hi = k + s[c];
+                let t_hi = 2.0 * nut[hi] * (v[c][hi] - v[c][k]) / h[c];
+                let t_lo = 2.0 * nut[k] * (v[c][k] - v[c][k - s[c]]) / h[c];
+                r += (t_hi - t_lo) / h[c];
+            } else {
+                let edge_nu = |q: usize| {
+                    0.25 * (nut[q] + nut[q + s[c]] + nut[q + s[d]] + nut[q + s[c] + s[d]])
+                };
+                let lo = k - s[d];
+                let t_hi = 2.0 * edge_nu(k) * self.edge_strain(c, d, k);
+                let t_lo = 2.0 * edge_nu(lo) * self.edge_strain(c, d, lo);
+                r += (t_hi - t_lo) / h[d];
+            }
+        }
+        r
     }
 
     /// Largest stable step: Δt = CFL / max(Σ_d |u_d|/Δx_d + |2Ω|,
@@ -555,8 +731,16 @@ impl Boussinesq {
                 .sum();
             adv = adv.max(a);
         });
+        let mut nut_max: f64 = 0.0;
+        if let Some(m) = self.sgs {
+            // ν_t from the current field (κ_t = ν_t / Pr_t).
+            let scale = 1.0_f64.max(1.0 / m.prandtl_t);
+            self.for_each(3, |k| {
+                nut_max = nut_max.max(self.eddy_viscosity_at(k) * scale)
+            });
+        }
         let diff = 2.0
-            * self.fluid.nu.max(self.fluid.kappa)
+            * (self.fluid.nu.max(self.fluid.kappa) + nut_max)
             * active
                 .iter()
                 .map(|&d| 1.0 / (self.h[d] * self.h[d]))
