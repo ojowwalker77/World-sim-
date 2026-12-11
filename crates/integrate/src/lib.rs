@@ -14,15 +14,20 @@
 //!
 //! - [`OdeSystem`]: a general first-order system y' = f(t, y), integrated by
 //!   [`Rk4`] (fixed step) or [`DormandPrince54`] (adaptive, error-controlled).
+//! - [`StiffOdeSystem`]: a stiff system y' = f(t, y) that also supplies its
+//!   Jacobian, integrated by the Rosenbrock method [`Rodas4`].
 //! - [`SeparableHamiltonian`]: H(q, p) = T(p) + V(q), integrated by the
 //!   symplectic splitting methods [`StormerVerlet`] and [`Yoshida4`].
 
 mod dopri;
+pub mod linalg;
 mod rk4;
+mod rodas;
 mod symplectic;
 
 pub use dopri::{AdaptiveStats, DormandPrince54, IntegrationError, StepControl, Tolerance};
 pub use rk4::Rk4;
+pub use rodas::{Rodas4, RodasControl, RosenbrockStats, StiffOdeSystem};
 pub use symplectic::{StormerVerlet, Yoshida4};
 
 /// Declared properties of an integrator.
