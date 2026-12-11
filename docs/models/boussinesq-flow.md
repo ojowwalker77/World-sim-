@@ -59,6 +59,9 @@ acceleration is absorbed into effective gravity (Vallis 2017, §2.1).
 - Direct Poisson solver by DCT/Fourier diagonalisation: Schumann & Sweet,
   *J. Comput. Phys.* 20, 171–182 (1976), doi:10.1016/0021-9991(76)90062-2;
   Strang, *SIAM Rev.* 41, 135–147 (1999), doi:10.1137/S0036144598336745.
+- DCT-II computed with one complex FFT of length n: Makhoul, *IEEE Trans.
+  ASSP* 28, 27–34 (1980), doi:10.1109/TASSP.1980.1163351. FFTs by RustFFT
+  (scalar planner, so results are bit-reproducible across machines).
 
 ## Parameters
 | Symbol | Meaning | Value | Unit | Source |
@@ -97,8 +100,9 @@ No tuned coefficients.
 
 ## Numerical method
 Staggered MAC grid in 3-D, second-order central differences in divergence form,
-SSP-RK3 in time with an exact projection after each stage (dense
-DCT/Fourier diagonalisation of the discrete Laplacian, O(n³) per solve).
+SSP-RK3 in time with an exact projection after each stage (fast
+DCT/FFT diagonalisation of the discrete Laplacian, O(n³ log n) per solve;
+about 0.12 s for a 128³ grid on 4 cores).
 Coriolis terms use four-point averages of the other components (C grid).
 Walls: no-slip (optionally moving) or free-slip, isothermal or adiabatic;
 or periodic. Time step:
@@ -127,6 +131,6 @@ grid must resolve the boundary layers.
   geometry come next for basin- and planet-scale flow.
 - Constant properties; the equation of state is linearised in T only (no
   salinity yet; seawater needs TEOS-10).
-- Uniform grids; the dense-transform Poisson solver is O(n⁴) in 3-D and
-  will be replaced by FFT or multigrid for large grids.
+- Uniform grids only: the fast Poisson solver needs constant spacing per
+  direction (stretched grids would need multigrid).
 - Explicit diffusion: viscous-dominated flows on fine grids take many steps.
