@@ -40,6 +40,10 @@
 //!   enthalpy column that freezes out of the mixed layer, melts at both
 //!   faces and drains back, conserving energy, water and salt exactly.
 //!   Model card: `sea-ice.md`.
+//! - [`atmosphere_surface`]: runs land and sea-ice tiles under the global
+//!   atmosphere (`worldsim_fluids::primitive`), exchanging fluxes and
+//!   implicit corrections each step. Model card:
+//!   `surface-energy-balance.md`.
 //! - [`analytic`]: exact solutions used as references (two bodies in
 //!   contact, the two-phase Neumann solution, the quenched cylinder) and
 //!   the error and Bessel functions.
@@ -49,6 +53,7 @@
 //! `worldsim-units` quantities at the edges.
 
 pub mod analytic;
+pub mod atmosphere_surface;
 pub mod budget;
 pub mod conduction;
 pub mod conduction2d;
