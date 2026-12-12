@@ -187,10 +187,74 @@ and exactly imposed boundary mass fluxes the interior error is 8 × 10⁻⁶ and
 falls as Δt² (8.1, 2.0, 0.5 × 10⁻⁶ for CFL 0.45, 0.225, 0.1125); the two
 boundary cells keep errors of a few 10⁻⁴, also falling as Δt².
 
+## Laboratory validation: dam break over a Gaussian obstacle (UCO flume)
+Measured free-surface profiles from the University of Córdoba flume
+(Cantero-Chinchilla & Castro-Orgaz, Zenodo doi:10.5281/zenodo.10527310,
+CC BY 4.0; *Sci. Data* 11, 313, 2024, doi:10.1038/s41597-024-03135-0).
+A 15 m flume, 0.405 m wide, residual bed slope 0.0015, a Gaussian hump
+z = 0.209 exp(−½((x − 6.56)/0.254)²) m, a cantilever end section beyond
+x = 9.634 m (paper eq. 1, L = 15 m), and a rapid-release sluice gate at
+x = 9.275 m. The bed equations reproduce the published bed points to 2.7 mm.
+Profiles digitised from video every 1 s (pixel 1.3 mm), extracted to
+`crates/fluids/tests/data/uco_dam_break.csv` by
+`tools/fluids/fetch_uco_dam_break.py`.
+
+Set-up, fixed before any comparison: 1-D (one cell across), Δx = 1 cm;
+Manning n = 0.01 s m⁻¹ᐟ³ for the whole flume, the value the dataset's
+authors recommend for model validation; still water at the depths of
+Table 3 at t = 0 (upstream level from the depth at x = 8.962 m, downstream
+from x = 9.731 m, a flat surface in each reach), gate removed instantly at
+t = 0 (it opens in 0.16 s); closed inlet wall at x = 0; outlet open (free
+overfall) for experiments 1–3 (tailgate fully open), wall for 5–8 (tailgate
+closed). Experiment 4 is left out: its initial level upstream of the
+obstacle is not given. Only t = 1 … 5 s is compared: the inlet tank (wider
+than the flume, not modelled) reflects the rarefaction back into the
+measured windows only after that (≥ 5.2 s for the deepest reservoir).
+
+Pre-registered tolerances: for each experiment, the mean over t = 1 … 5 s
+of the RMS free-surface error, divided by the initial upstream depth h₀, is
+≤ 5 %, and no single snapshot exceeds 10 %. The model's own discretisation
+error must be negligible: halving Δx (2 cm → 1 cm) changes that score by
+< 0.5 % of h₀.
+
+| Experiment | h₀ upstream, downstream | Outlet | mean RMS / h₀ | worst snapshot | Status |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 0.650 m, dry | open | 3.96 % | 4.84 % | pass |
+| 2 | 0.531 m, dry | open | 3.54 % | 4.53 % | pass |
+| 3 | 0.435 m, dry | open | 4.19 % | 5.39 % | pass |
+| 5 | 0.295 m, dry | wall | 6.32 % | 10.25 % | **fail** |
+| 6 | 0.301 m, 0.116 m | wall | 3.77 % | 4.49 % | pass |
+| 7 | 0.313 m, 0.189 m | wall | 4.30 % | 5.54 % | pass |
+| 8 | 0.306 m, 0.241 m | wall | 3.72 % | 5.00 % | pass |
+
+Gravity: standard gravity 9.80665 m s⁻² (the flume's local g is not
+reported). The 2 cm and 1 cm runs differ by ≤ 0.05 % of h₀ in every
+experiment, so the scores are model error, not discretisation error.
+
+Experiment 5 fails. Up to 2 s it scores 3.0 % and 2.5 %. At about 3 s the
+surge running over the dry bed hits the closed tailgate and splashes up the
+wall: at x = 14.89 m the measured surface is 0.30 m against 0.09 m in the
+model. A jet climbing a wall is a non-hydrostatic impact that the
+shallow-water equations cannot represent. The bore reflected from the wall
+then runs about 0.3 m ahead of the model's at 4 s, which keeps the error at
+9.0 % and 6.9 % for 4 s and 5 s. Leaving out the last 0.5 m before the wall
+(a post-hoc check, not part of the criteria) brings 3 s down to 2.6 %, but
+not 4 s and 5 s. Experiments 6–8 hit the same wall with water already
+downstream, and pass: the bore stays a bore. The test keeps experiment 5 as
+a regression guard on its recorded result.
+
+A second, smaller source of error in every case: the Table 3 starting
+depths disagree with the dataset's own still-water profile far upstream
+(x < 4 m at t = 1 s) by −3.7, +1.9, −3.6, −4.9, −0.8, −3.7 and −2.5 mm for
+experiments 1, 2, 3, 5, 6, 7 and 8. The pre-registered set-up uses Table 3
+as written.
+
 ## Known limitations
-- No laboratory or field benchmark yet (candidates: Soares-Frazão & Zech
-  2007 dam break past an isolated building; Soares-Frazão & Zech 2008
-  idealised city; Malpasset dam break 1959 field data).
+- One laboratory benchmark (UCO flume, 1-D). Still missing: 2-D laboratory
+  cases (Soares-Frazão & Zech 2007, dam break past an isolated building;
+  Soares-Frazão & Zech 2008, idealised city) and field data (Malpasset 1959).
+- A surge hitting a wall over a dry bed splashes up it; the shallow-water
+  equations miss this (UCO experiment 5).
 - No turbulence closure: eddies shed behind bridge piers come only from
   numerical viscosity, so their size and frequency are not physical. Standing
   waves, hydraulic jumps and bow waves at piers come from the equations and
