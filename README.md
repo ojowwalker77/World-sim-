@@ -335,3 +335,13 @@ and heat capacity with water or ice in the pores (Johansen/Farouki, de
 Vries), all as in CLM5 with the engine's IAPWS water and ice. The dry
 conductivity is within 21 % of measurements on three soils. Model card
 `docs/models/soil-properties.md`.
+
+**Soil water** (`worldsim-coupling::soil_water`)
+
+Water moving down and up through the soil by the Richards equation in
+mixed form (Celia et al. 1990): rain and melt soak in, the excess runs off
+when the ground cannot take it, evaporation slows as the surface dries, and
+water drains at the base or rises from a water table. The water balance
+closes to round-off. Steady profiles match the closed form at second order,
+and the Celia et al. infiltration benchmark matches an independent SciPy
+solution to 1.4 mm of head. Model card `docs/models/soil-water.md`.

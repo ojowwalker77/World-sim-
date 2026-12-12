@@ -1,0 +1,140 @@
+# Model card: soil water (Richards equation)
+
+## Summary
+Vertical movement of liquid water through a soil column
+(`worldsim_coupling::soil_water::SoilWaterColumn`): rain and snowmelt
+soaking in, infiltration-excess runoff when the ground cannot take the
+supply, evaporation limited by how fast the soil can deliver water, and
+drainage at the base. Soil hydraulic functions come from a region's soil
+type (`soil::SoilTexture::hydraulics`, Clapp–Hornberger) or from the
+fitted functions used by published benchmarks. This is the water half of
+the land column; joining it to soil heat, freezing and the atmosphere is
+the next step.
+
+## Governing equations
+Richards (1931) equation, mixed form, depth d positive downward:
+
+```
+∂θ(ψ)/∂t = −∂q/∂d − S,      q = K(ψ) (1 − ∂ψ/∂d)
+```
+
+ψ matric head (m, < 0 unsaturated), θ volumetric water content (–),
+K hydraulic conductivity (m s⁻¹), q downward Darcy flux (m s⁻¹),
+S volumetric sink (s⁻¹, root uptake). Rigid soil, incompressible water,
+air at atmospheric pressure (no specific storage, no air-phase flow).
+
+Hydraulic functions:
+
+| Name | θ(ψ) | K(ψ) |
+| --- | --- | --- |
+| Clapp & Hornberger 1978 | θ_s (ψ/ψ_s)^(−1/B), ψ < ψ_s | K_s (θ/θ_s)^(2B+3) |
+| Haverkamp et al. 1977 | θ_r + α(θ_s − θ_r)/(α + \|ψ\|^β) | K_s A/(A + \|ψ\|^γ) |
+| Gardner 1958 | θ_r + (θ_s − θ_r) e^(αψ) | K_s e^(αψ) |
+
+Saturated (θ = θ_s, K = K_s) above the air-entry head (ψ_s for
+Clapp–Hornberger, 0 otherwise).
+
+Boundaries:
+- Surface supply P (rain + melt − evaporation). If P exceeds the
+  infiltration capacity, the flux the soil takes with the surface held at
+  ψ = 0 (water just ponding), the surface is held at ψ = 0 and P − capacity
+  runs off (infiltration excess, Horton 1933). Evaporation demand beyond
+  what the soil delivers with the surface at a dry head ψ_dry is likewise
+  cut, and the rest is reported as unmet.
+- Base: free drainage q = K(ψ_N) (unit gradient), a water table (ψ = 0) or
+  any fixed head, or no flow.
+
+## Sources
+- Celia, M. A., Bouloutas, E. T. & Zarba, R. L. (1990), "A general
+  mass-conservative numerical solution for the unsaturated flow equation",
+  Water Resources Research 26(7):1483–1496: the mixed form and its exact
+  discrete mass balance, and the infiltration test problem. The paper
+  itself was not readable from here (robots-blocked); the problem set-up
+  and the Haverkamp parameters are taken from SimPEG 0.23.0, which
+  reproduces it: `simpeg/flow/richards/empirical.py`
+  (`HaverkampParams().celia1990`, `Haverkamp_theta`, `Haverkamp_k`) and
+  `examples/20-published/plot_richards_celia1990.py` (read 2026-12-12 from
+  the PyPI sdist and raw.githubusercontent.com).
+- Warrick, A. W. & Yeh, T.-C. J. (1990), "One-dimensional, steady vertical
+  flow in a layered soil profile", Adv. Water Resources 13(4):207–210,
+  eq. 1: z − z_i = −∫ dh/(1 + q/K(h)) (read at
+  https://tian.hwr.arizona.edu/publications/data/b1337b6cbf26c4f2d788aefd2a013677.pdf).
+  Integrated in closed form for Gardner's K below.
+- Clapp & Hornberger (1978) and Cosby et al. (1984) via the CLM5
+  Technical Note (see `soil-properties.md`).
+
+Steady profile over a water table (ψ = 0 at height z = 0, z up), Gardner
+K, steady downward flux q (negative for evaporation), from the
+Warrick–Yeh integral:
+
+```
+ψ(z) = (1/α) ln[ (q − (q − K_s) e^(−αz)) / K_s ]
+```
+
+and the largest evaporation a surface at ψ_dry and height L can draw:
+
+```
+q = K_s (e^(αψ_dry) − e^(−αL)) / (1 − e^(−αL))   (→ −K_s/(e^(αL) − 1), Gardner 1958, as ψ_dry → −∞)
+```
+
+## Parameters
+Celia et al. (1990) sand (Haverkamp fit, centimetre units): θ_r 0.075,
+θ_s 0.287, α 1.611×10⁶ cm^β, β 3.96, K_s 9.44×10⁻³ cm s⁻¹,
+A 1.175×10⁶ cm^γ, γ 4.74. Column 40 cm, initial ψ −61.5 cm, ψ −20.7 cm at
+the top and −61.5 cm at the base, 360 s.
+
+Soil-type parameters: `soil-properties.md`.
+
+## Validity range
+Darcy flow in a rigid, isothermal, unfrozen porous medium; liquid only
+(vapour flow and hysteresis neglected). Clapp–Hornberger is a fit for
+mineral soils drier than air entry; it has no residual water content, so
+heads go very negative as θ → 0. Frozen soil (ice blocking pores) comes
+with the heat coupling.
+
+## Conserved quantities
+Water: change in storage Σ θ_i Δd_i = infiltration − drainage − sink
+uptake, exact to the Newton tolerance (10⁻¹⁴ m per cell per step), whatever
+the step, because the time derivative is taken on θ, not on C(ψ) ∂ψ/∂t.
+Runoff + infiltration = supply exactly.
+
+## Numerical method
+Cell-centred finite volumes, interface K the arithmetic mean of the two
+cells (second order for smooth K), surface and base boundary faces at half
+a cell. Backward Euler on θ (first order in time, unconditionally
+stable). Newton on ψ with the exact tridiagonal Jacobian (including
+dK/dψ), converged on the cell water balance; a step that fails to converge
+is retried as two half steps (up to 12 halvings). The surface boundary is
+chosen per step by solving once with the limiting head and comparing that
+flux with the supply.
+
+## Verification
+Tolerances fixed before running the comparisons.
+
+| Test | Reference | Tolerance | Status |
+| --- | --- | --- | --- |
+| Steady infiltration to a water table, Gardner soil | closed form above | grid order 2 ± 0.15; error < 1 mm at 80 cells | pass: orders 1.97, 1.98, 1.99; 2.5×10⁻⁵ m at 80 cells |
+| Evaporation limit over a water table | closed form above | capacity within 0.5 % at 80 cells | pass: −1.5405×10⁻⁷ vs −1.5365×10⁻⁷ m s⁻¹ (0.26 %) |
+| Celia 1990 problem, fine grid (0.1 cm, 1 s) | SciPy BDF method of lines, 1600 cells (`tools/oracles/richards_celia.py`) | max \|Δψ\| ≤ 0.3 cm | pass: 0.135 cm |
+| Celia 1990 problem, Celia's grid (1 cm, 10 s) | same | max \|Δψ\| ≤ 3 cm | pass: 2.03 cm (front zone) |
+| Time convergence of backward Euler, Celia problem | self (Δt halving) | order 1 ± 0.2 | pass: 1.11, 1.02 (0.96 from the coarsest pair, not asserted) |
+| Water balance, all runs | exact | ≤ 10⁻¹² m, or 10⁻¹⁴ of the water passed through* | pass: ≤ 4.3×10⁻¹² m of 1.3×10⁴ m |
+| Ponded infiltration into a free-draining column | late-time rate → K_s | 10⁻⁶ relative | pass |
+| Hydraulic-function derivatives | central differences | 10⁻⁶ relative | pass |
+
+\* Amended after the first run: the steady-state runs take 10⁹ s steps and
+pass about 10⁴ m of water through the column, so round-off of the fluxes
+alone is ~10⁻¹² m (relative 10⁻¹⁶). The first run also showed that stopping
+Newton at the 10⁻¹⁴ m tolerance let the error build up over 2000 steps to
+10⁻¹¹ m; the solver now takes one more Newton update after reaching the
+tolerance, which brings each step's balance to round-off.
+
+## Known limitations
+- Liquid flow only: no vapour diffusion, no hysteresis, no macropores or
+  preferential flow, no air entrapment.
+- Ponded water is not stored at the surface: what cannot infiltrate runs
+  off in the same step (no depression storage yet).
+- Not yet coupled to soil temperature and freezing, root uptake or a
+  groundwater model; that is the next step.
+- The Celia et al. (1990) paper itself was not read; its set-up is taken
+  from SimPEG's published reproduction.
