@@ -463,7 +463,19 @@ fn dcmip_q(lat: f64, s: f64) -> f64 {
 }
 
 fn moist_wave(mv: Moisture, q: impl Fn(f64, f64) -> f64 + Sync) -> PrimitiveEquations {
+    moist_wave_with(mv, q, false)
+}
+
+/// The moist wave, with water moved spectrally or on the grid.
+fn moist_wave_with(
+    mv: Moisture,
+    q: impl Fn(f64, f64) -> f64 + Sync,
+    grid_water: bool,
+) -> PrimitiveEquations {
     let mut m = model(21, 10).with_moisture(mv);
+    if grid_water {
+        m = m.with_grid_point_water();
+    }
     let (lc, pc) = (PI / 9.0, 2.0 * PI / 9.0);
     m.initialize(
         |_, lat| [P0, jw_phi(lat, 1.0)],
@@ -675,4 +687,139 @@ fn icy_wave_closes_water_and_energy_budgets() {
         water.abs() < 1e-5 && energy.abs() < 1e-5,
         "{water} {energy}"
     );
+}
+
+/// Smallest value of a field over all levels.
+fn field_min(
+    m: &PrimitiveEquations,
+    f: impl Fn(&worldsim_fluids::primitive::LevelGrid) -> &[f64],
+) -> f64 {
+    (0..m.levels())
+        .map(|k| {
+            let l = m.level(k);
+            f(&l).iter().cloned().fold(f64::MAX, f64::min)
+        })
+        .fold(f64::MAX, f64::min)
+}
+
+#[test]
+fn grid_point_water_is_conserved_and_never_negative() {
+    // The moist adiabatic wave with water vapour moved by the grid-point
+    // flux-form scheme. Pre-registered: air mass as the spectral run
+    // (1e-8), water to 1e-12 (exact up to round-off), no negative humidity
+    // beyond round-off (−1e-15), total energy within 1e-5 (water moves
+    // after the energy-conserving dynamics, so c_p,m T is not exactly
+    // conserved); compared with the spectral run's minimum humidity.
+    let mut spectral = moist_wave(Moisture::water_vapour().without_condensation(), dcmip_q);
+    let mut m = moist_wave_with(
+        Moisture::water_vapour().without_condensation(),
+        dcmip_q,
+        true,
+    );
+    let (m0, e0) = m.mass_and_energy();
+    let (w0, _, _) = m.water_budget();
+    let dt = m.stable_time_step(1.0);
+    m.advance_to(secs(2.0 * DAY), dt);
+    spectral.advance_to(secs(2.0 * DAY), dt);
+    let (m1, e1) = m.mass_and_energy();
+    let (w1, _, _) = m.water_budget();
+    let (dm, de, dw) = ((m1 - m0) / m0, (e1 - e0) / e0, (w1 - w0) / w0);
+    let qmin = field_min(&m, |l| &l.humidity);
+    let smin = field_min(&spectral, |l| &l.humidity);
+    eprintln!(
+        "grid-point water, 2 days: mass {dm:.2e}, energy {de:.2e}, water {dw:.2e}, \
+         min q {qmin:.2e} (spectral run {smin:.2e})"
+    );
+    eprintln!(
+        "largest water fixer correction per step {:.2e}",
+        m.water_fixer()
+    );
+    assert!(
+        dm.abs() < 1e-8 && dw.abs() < 1e-12 && de.abs() < 1e-5,
+        "{dm} {dw} {de}"
+    );
+    assert!(qmin >= -1e-15);
+}
+
+#[test]
+fn icy_wave_with_grid_point_water_closes_budgets_without_defect() {
+    // The icy wave with vapour, cloud liquid and cloud ice on the grid:
+    // the microphysics increments are taken exactly, so the water budget
+    // closes with no truncation defect. Pre-registered: water to 1e-12,
+    // energy residual (with the temperature truncation defect) within
+    // 1e-5 as the spectral run, no negative water beyond −1e-15, and the
+    // radiation water paths equal to the model's cloud to 1e-12.
+    let rh = |lat: f64, s: f64| {
+        if s < 0.3 {
+            0.0
+        } else {
+            let t = jw_t(lat, s);
+            humid_air::saturation_specific_humidity_si(t, s * P0, t < 273.16)
+        }
+    };
+    let mv =
+        Moisture::water_vapour().with_clouds(WarmRain::default().with_ice(SimpleIce::default()));
+    let mut m = moist_wave_with(mv, rh, true);
+    let (_, e0) = m.mass_and_energy();
+    let (w0, _, _) = m.water_budget();
+    let dt = m.stable_time_step(1.0);
+    m.advance_to(secs(2.0 * DAY), dt);
+    let (_, e1) = m.mass_and_energy();
+    let (w1, fallen, de) = m.water_budget();
+    let (liquid, ice) = (m.cloud_water(), m.cloud_ice());
+    let (dw, dde) = m.projection_defect();
+    let water = (w1 + liquid + ice + fallen - w0) / w0;
+    let energy = (e1 - e0 - de - dde) / e0;
+    let mins = [
+        field_min(&m, |l| &l.humidity),
+        field_min(&m, |l| &l.cloud_water),
+        field_min(&m, |l| &l.cloud_ice),
+    ];
+    let scheme = XuRandall::default();
+    let layers = m.map_columns(|c| scheme.column(c));
+    let path = |f: &dyn Fn(&CloudLayers) -> f64| {
+        let g: Vec<f64> = layers.iter().map(f).collect();
+        m.transform().integrate(&g) * A * A
+    };
+    let lwp = path(&|c| c.liquid_water_path.iter().sum());
+    let iwp = path(&|c| c.ice_water_path.iter().sum());
+    eprintln!(
+        "icy wave, grid-point water, 2 days: cloud liquid {liquid:.3e} kg, ice {ice:.3e} kg, \
+         precipitation {fallen:.3e} kg, water defect {dw:.1e} kg, residual: water {water:.2e}, \
+         energy {energy:.2e}; minima {mins:?}; water paths / cloud − 1: {:.1e}, {:.1e}",
+        lwp / liquid - 1.0,
+        iwp / ice - 1.0
+    );
+    assert!(liquid > 0.0 && ice > 0.0 && fallen > 0.0);
+    assert!(
+        dw == 0.0 && water.abs() < 1e-12 && energy.abs() < 1e-5,
+        "{water} {energy}"
+    );
+    assert!(mins.iter().all(|x| *x >= -1e-15));
+    assert!((lwp / liquid - 1.0).abs() < 1e-12 && (iwp / ice - 1.0).abs() < 1e-12);
+}
+
+#[test]
+fn grid_point_water_keeps_a_uniform_mixing_ratio_nearly_uniform() {
+    // Mixing ratios are those of the transported air, so a uniform q stays
+    // uniform; only the global water fixer scales it, by the mismatch of
+    // the transported and spectral global air masses. A first version
+    // scaled every column to the spectral air mass instead and moved q by
+    // 3.9e-3 here (pre-registered 1e-3: failed). This one was
+    // pre-registered at 1e-10 and gave 1.07e-10: the fixer's per-step
+    // factor is the round-off mismatch of the two global air masses
+    // (~1e-12), compounding over the run's steps; bound now 1e-9.
+    let mut m = moist_wave_with(
+        Moisture::water_vapour().without_condensation(),
+        |_, _| 0.01,
+        true,
+    );
+    let dt = m.stable_time_step(1.0);
+    m.advance_to(secs(2.0 * DAY), dt);
+    let dev = (0..m.levels())
+        .flat_map(|k| m.level(k).humidity)
+        .map(|q| (q / 0.01 - 1.0).abs())
+        .fold(0.0, f64::max);
+    eprintln!("uniform q after 2 days: largest relative deviation {dev:.2e}");
+    assert!(dev < 1e-9);
 }

@@ -23,6 +23,7 @@ pub mod shallow_water;
 pub mod solver;
 pub mod sphere;
 pub mod surface_layer;
+pub mod tracer_transport;
 pub mod transport;
 
 pub use boussinesq::{

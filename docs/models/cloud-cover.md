@@ -96,9 +96,9 @@ Tolerances pre-registered before comparison.
   water paths handed to radiation exceed the model's cloud: by 30 % (liquid)
   and 21 % (ice) in the icy baroclinic wave at T21 after 2 days, whose
   initial humidity is discontinuous. In that run some cloudy layers also
-  have q < 0 and are diagnosed clear. Grid-point (semi-Lagrangian or
-  finite-volume) transport of water species would remove both; not
-  implemented.
+  have q < 0 and are diagnosed clear. With grid-point water transport
+  (`with_grid_point_water`, `docs/models/tracer-transport.md`) both go away:
+  water paths equal the model's cloud to 1e-15.
 - Convective (Betts–Miller) clouds carry no condensate and so get no cover.
 - The UFS code applies a condensate threshold of 10⁻⁶ (p/10⁵ Pa) kg kg⁻¹
   and floors/caps; these are not part of XR96 and are not used.
