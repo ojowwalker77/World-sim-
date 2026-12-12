@@ -84,6 +84,21 @@ time. `forcing_power()` returns
 forcing changes total energy, so a coupled run can close its budget.
 `map_columns` evaluates any per-column diagnostic on the current state.
 
+## Surface coupling
+A surface model sets one `SurfaceColumn` per grid column before each
+step (`set_surface`: skin temperature, surface humidity, roughness,
+albedo, emissivity) and reads `surface_exchange()` after it: sensible
+heat, evaporation, stress, their derivatives with respect to the skin
+state, SW/LW up and down at the surface, rain and snow, all as RK4
+stage-weighted means over the step, so they are exactly what the
+atmosphere received. `add_surface_correction` passes back the flux
+change of an implicit skin solve, applied once in the next step. The
+turbulent fluxes come from `surface_layer::SurfaceLayer`
+(`docs/models/surface-layer.md`), or, with mixing through the boundary
+layer, from `boundary_layer::BoundaryLayer`
+(`docs/models/boundary-layer.md`); several forcings can be stacked.
+`ColumnState::dt` gives implicit column schemes the step length.
+
 ## Radiation
 `radiative_heating::RadiativeHeating` runs the column radiation of
 `worldsim-radiation` (see `docs/models/radiative-transfer.md`) in every
@@ -93,6 +108,45 @@ emissivity, well-mixed gases and an ozone profile, and the exact time
 mean of the solar zenith angle over [t, t + averaging] from the Julian
 date of model time zero. Its heating dT/dt = (g/c_p,m)∂F_net/∂p deposits
 exactly the net flux absorbed between the top and the surface.
+
+## Clouds
+With `Moisture::water_vapour().with_clouds(WarmRain::default())` the
+model carries cloud liquid water q_c (advected like q). After each step
+the Kessler / Klemp–Wilhelmson warm-rain microphysics of
+`worldsim_fluids::clouds` runs in every column: condensation into cloud,
+autoconversion, accretion, rain evaporation, deposition to snow and
+melting (model card `docs/models/clouds.md`). Without it, condensate
+rains out at once as before.
+
+Column physics receives the cloud liquid and ice of each layer
+(`ColumnState::cloud_water`, `cloud_ice`, empty when not carried). The
+cloud-cover diagnostic `worldsim_fluids::cloud_cover::XuRandall` turns them
+into per-layer cloud fraction and liquid and ice water paths for radiation
+(model card `docs/models/cloud-cover.md`).
+
+`with_grid_point_water()` moves vapour and condensate on the Gaussian grid
+with the conservative, monotone flux-form semi-Lagrangian scheme instead of
+spectrally. Water then stays non-negative and its budget closes to
+round-off, with no truncation defect (model card
+`docs/models/tracer-transport.md`).
+
+## Earth preset
+`worldsim_fluids::earth::atmosphere(truncation, half_levels)` builds the
+Earth's atmosphere in one call: `earth::planet()` (GRS80 mean radius
+6 371 008.7714 m and rotation 7.292 115 × 10⁻⁵ s⁻¹, Moritz 2000; standard
+gravity), `earth::dry_air()` (R_d = R/M_a with CODATA R and the CIPM-2007
+M_a = 28.965 46 g mol⁻¹; c_p = 1003.68 J kg⁻¹ K⁻¹, the Lemmon et al.
+2000 ideal-gas c_p⁰ at 273.15 K, which varies by −0.13 % to +0.16 % over
+200–310 K), water vapour with Kessler warm rain and the WSM3 ice phase on
+the grid-point transport, semi-implicit stepping about 300 K, the
+Holtslag–Boville boundary layer and simplified Betts–Miller convection.
+The caller adds radiation (`with_forcing(RadiativeHeating …)`) and the
+surface (`set_surface` each step) and initialises the state.
+
+Grid-point water is stored as Q = q δp* of the air at the start of each
+step; a forcing stage's dq (computed with that stage's p_s) is rescaled
+by p_s,stage/p_s,0 so that the column water changes by exactly the
+stage-weighted evaporation minus precipitation.
 
 ## Parameters
 None tuned. Test values (JW06): a = 6.371229 × 10⁶ m, Ω = 7.29212 × 10⁻⁵ s⁻¹,
@@ -114,6 +168,38 @@ Simmons–Burridge σ levels (α₁ = ln 2, α_k = 1 − (σ_{k−½}/Δσ_k) ln
 explicit classical RK4 with Δt set by the Lamb wave √(RT/(1 − κ)) plus
 the wind. Levels are processed in parallel.
 
+### Semi-implicit stepping (`with_semi_implicit(T_r)`)
+The linear gravity-wave terms about an isothermal atmosphere at rest at
+T_r are treated implicitly and everything else explicitly (Hoskins &
+Simmons 1975; Simmons, Hoskins & Burridge 1978, who show stability for T_r
+above the atmosphere's temperatures; 300 K is usual). The implicit terms
+are discretised exactly as the model's own equations:
+
+```text
+∂D_k/∂t ⊃ −∇²(Σ_j γ_kj T_j + R T_r ln p_s),  γ_kk = R α_k, γ_kj = R ln(σ_{j+½}/σ_{j−½}) (j > k)
+∂T_k/∂t ⊃ −Σ_j τ_kj D_j,  τ_kk = κ T_r α_k, τ_kj = κ T_r ln(σ_{k+½}/σ_{k−½}) Δσ_j/Δσ_k (j < k)
+∂ln p_s/∂t ⊃ −Σ_k Δσ_k D_k
+```
+
+Each implicit stage solves, per total wavenumber n with c = n(n+1)/a²,
+(I + β² c B) D = R_D + β c (γ R_T + R T_r R_P), with B = γτ + R T_r 1 Δσᵀ,
+and then back-substitutes T and ln p_s. The inverses are cached per step
+length. The time scheme is ARK2 of Giraldo, Kelly & Constantinescu (SIAM J.
+Sci. Comput. 35, B1162–B1194 (2013)), tableau as `TSARKIMEX2E` in PETSc
+(`src/ts/impls/arkimex/arkimex.c`, read 2026-12-12):
+
+- second order;
+- explicit and L-stable SDIRK (γ = 1 − 1/√2) parts with the same,
+  positive weights b = (1/(2√2), 1/(2√2), 1 − 1/√2);
+- three tendency evaluations per step;
+- the explicit part is stable on the imaginary axis up to |λΔt| ≈ 1.74
+  (computed; RK4: 2.83).
+
+`stable_time_step` then counts only the wind.
+
+Gravity waves longer than the step are damped (L-stability). This is the
+intended filtering of fast waves, and it sets the error at long steps.
+
 ## Verification
 | Test | Reference | Tolerance | Status |
 | --- | --- | --- | --- |
@@ -130,6 +216,12 @@ the wind. Levels are processed in parallel.
 | Radiation adapter (grey optics), T10 L8, dry and moist | forcing power = ∫ (net flux at top − net flux at surface) dA | 10⁻¹² relative | pass (1.5 × 10⁻¹⁶) |
 | Grey radiation over a diurnal cycle, T10 L8, Δt 30 min, 1 day | ΔE = ∫ forcing power dt (trapezoid) | 10⁻⁵ relative | pass (3.4 × 10⁻⁷) |
 | Held–Suarez T_eq | paper values: 315 K equator surface, 255 K pole surface, 200 K floor aloft | 10⁻⁶ K | pass |
+| Semi-implicit: isothermal rest (250 K, T_r = 300 K) over a 3 km mountain, 1 h steps, 1 day | exact rest | 10⁻⁹ m s⁻¹ | pass (6.3 × 10⁻¹²) |
+| Semi-implicit JW06 wave, T21 L10, 5 days at 4× the RK4 limit (2974 s; RK4 there blows up within a day) | mass, energy; p_s against RK4 at its stable step | 10⁻⁸, 10⁻⁵; 0.5 hPa rms, 2 hPa max | pass (6 × 10⁻¹⁰, 2.3 × 10⁻⁹; 0.06, 0.33 hPa) |
+| Semi-implicit time convergence, JW06 1 day | RK4 at half its limit | order > 1.8 | first pre-registered at 3600/1800/900 s: **failed** (orders 0.08, 0.27; error = implicit damping of unresolved gravity waves, ~25–30 Pa). At 600/300/150 s: pass (1.94, 2.20) |
+| Semi-implicit icy wave with grid-point water, 2 days at 3782 s (RK4 743 s) | water, energy, positivity | 10⁻¹², 10⁻⁵, −10⁻¹⁵ | pass (2.6 × 10⁻¹⁵, 1.6 × 10⁻⁷, −10⁻³¹) |
+| Earth preset `earth::atmosphere(21, L10)` from rest, pole–equator contrast, 80 % RH, 2 days at its stable step (6857 s; RK4 762 s) | steps ≥ 3× RK4; water (vapour + cloud + precipitation); positivity | ≥ 3×; 10⁻¹²; −10⁻¹⁵ | first run: **failed** (water −1.5 × 10⁻³: convection's column dq was made with stage p_s but transported with start-of-step air). Fixed by rescaling stage q tendencies to the start-of-step air mass: pass (9×; 2 × 10⁻¹⁵; −10⁻³⁹) |
+| Dry-air c_p⁰ (Lemmon et al. 2000 ideal-gas part), 200–310 K | CoolProp `Cp0mass` for `Air` | 10⁻⁵ relative | pass (−5.7 × 10⁻⁶ = Lemmon's R 8.314 51 vs CODATA's) |
 
 The JW06 balanced state itself is not band-limited (cos³φ), so at T21–T42
 its 1-day drift (0.15 and 0.04 m s⁻¹) is horizontal truncation error;
@@ -137,17 +229,26 @@ comparing the day-9 baroclinic wave with JW06's T85–T340 reference runs
 needs higher resolution than CI allows and is left as an offline check.
 
 ## Known limitations
-- Moisture is vapour only: no cloud water or ice, no re-evaporation of
-  falling rain, no convection scheme (at T21–T85 convection is sub-grid,
+- Cloud water and warm rain are optional (`clouds.md`); there is no
+  ice microphysics or cloud fraction. Convection is the simplified
+  Betts–Miller relaxation (`convection.md`), not a mass-flux scheme (at T21–T85 convection is sub-grid,
   so moist runs need one before they are realistic in the tropics).
   Rain leaves without reducing p_s (the mass sink, about 0.25 % of p_s per
   25 mm, is ignored, as in most hydrostatic models). Spectral truncation
   of q can produce small negative values near sharp gradients.
 - Radiation is wired, but its gas optics are grey until the radiation
-  crate's real gas optics land (same interface). The surface skin
-  temperature is prescribed: no surface energy budget, ocean coupling,
-  surface fluxes of heat, moisture or momentum, or boundary layer yet.
-- Pure σ levels (no hybrid σ–p); explicit RK4, so Δt is limited by the
-  Lamb wave (~200 s at T42); a semi-implicit scheme is the usual remedy.
+  crate's real gas optics land (same interface). Surface fluxes are
+  wired; the surface energy budget lives in the surface model; boundary-
+  layer mixing is the Holtslag–Boville scheme (dry convection only).
+- Pure σ levels (no hybrid σ–p). With RK4, Δt is limited by the Lamb
+  wave (~200 s at T42); semi-implicit stepping lifts that to the wind
+  limit. Exploratory runs of the JW06 wave stayed within 0.06 hPa rms of
+  RK4 at 8× its step and degraded at 12× (0.7 hPa).
+- The Earth preset's c_p is constant (the core has no c_p(T)), and its
+  2-day test does not check realism (no radiation or surface yet).
+- The semi-implicit icy wave precipitated 4.5 × 10¹⁴ kg in 2 days against
+  7.1 × 10¹⁴ kg with RK4 and grid water. The microphysics and transport
+  are split per step, so precipitation depends on the step length; this
+  sensitivity is not yet quantified.
 - No horizontal diffusion: long turbulent runs need a scale-selective
   dissipation that is justified physically (e.g. a resolved-scale closure).

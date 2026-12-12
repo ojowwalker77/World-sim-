@@ -33,9 +33,36 @@
 //!   low-Mach ideal-gas flow; the burning velocity is its eigenvalue. Model
 //!   card: `premixed-flame.md`.
 //! - [`surface`]: the lower boundary of the atmosphere: the skin energy
-//!   balance over land (a soil conduction column) and ocean (a TEOS-10
-//!   slab mixed layer), with implicit fluxes and exact energy and water
+//!   balance over land (a soil conduction column, or [`ground`] with soil
+//!   water, ice and a Kelvin surface humidity) and ocean (a TEOS-10 slab
+//!   mixed layer), with implicit fluxes and exact energy and water
 //!   hand-over. Model card: `surface-energy-balance.md`.
+//! - [`sea_ice`]: thermodynamic sea ice on a slab ocean: an implicit
+//!   enthalpy column that freezes out of the mixed layer, melts at both
+//!   faces and drains back, conserving energy, water and salt exactly.
+//!   Model card: `sea-ice.md`.
+//! - [`snow`]: a layered snowpack (conduction, melt and refreezing,
+//!   liquid water and runoff, settling, penetrating sunlight, wet-snow
+//!   grain growth), solved together with the soil of a land column.
+//!   Model card: `snow.md`.
+//! - [`soil`]: thermal and hydraulic properties of a soil from its sand,
+//!   clay and organic content (CLM5: Cosby, Clapp–Hornberger, Johansen/
+//!   Farouki, de Vries). Model card: `soil-properties.md`.
+//! - [`soil_water`]: vertical water flow in soil by the Richards equation
+//!   (mixed form, exact water balance), with infiltration-excess runoff,
+//!   supply-limited evaporation and free or water-table drainage. Model
+//!   card: `soil-water.md`.
+//! - [`ground`]: soil water and heat together, with pore water freezing
+//!   and thawing ("freezing = drying", Dall'Amico et al. 2011), exact
+//!   water and energy balance. Model card: `frozen-ground.md`.
+//! - [`surface_runoff`]: rain, infiltration, Hortonian runoff and run-on:
+//!   planar shallow-water flow (`worldsim_fluids::shallow_water`) over a
+//!   field of Richards soil columns, with a closed volume ledger. Model
+//!   card: `surface-runoff-infiltration.md`.
+//! - [`atmosphere_surface`]: runs land and sea-ice tiles under the global
+//!   atmosphere (`worldsim_fluids::primitive`), exchanging fluxes and
+//!   implicit corrections each step. Model card:
+//!   `surface-energy-balance.md`.
 //! - [`analytic`]: exact solutions used as references (two bodies in
 //!   contact, the two-phase Neumann solution, the quenched cylinder) and
 //!   the error and Bessel functions.
@@ -45,13 +72,21 @@
 //! `worldsim-units` quantities at the edges.
 
 pub mod analytic;
+pub mod atmosphere_surface;
 pub mod budget;
 pub mod conduction;
 pub mod conduction2d;
+mod enthalpy_column;
 pub mod flame;
 pub mod fluid_solid;
+pub mod ground;
 pub mod interface;
 pub mod phase_change;
+pub mod sea_ice;
+pub mod snow;
+pub mod soil;
+pub mod soil_water;
 pub mod splitting;
 pub mod surface;
+pub mod surface_runoff;
 pub mod thermoelastic;

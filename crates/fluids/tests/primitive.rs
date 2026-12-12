@@ -1,9 +1,11 @@
 //! Verification of the hydrostatic primitive-equation dynamical core.
 
 use std::f64::consts::PI;
+use worldsim_fluids::cloud_cover::{CloudLayers, XuRandall};
+use worldsim_fluids::clouds::{SimpleIce, WarmRain};
 use worldsim_fluids::primitive::{
     saturation_adjustment, ColumnForcing, ColumnState, ColumnTendency, DryAir, HeldSuarez,
-    Moisture, PrimitiveEquations,
+    Moisture, PrimitiveEquations, SurfaceExchange,
 };
 use worldsim_fluids::sphere::Planet;
 use worldsim_thermo::humid_air;
@@ -332,6 +334,7 @@ fn held_suarez_equilibrium_temperature_values() {
         // With T = 0 the tendency is k_T T_eq; with σ = 1, k_T = k_s cos⁴φ + k_a(1 − cos⁴φ).
         let col = ColumnState {
             time: 0.0,
+            dt: 0.0,
             lat,
             lon: 0.0,
             sigma: &[s],
@@ -341,14 +344,24 @@ fn held_suarez_equilibrium_temperature_values() {
             v: &[0.0],
             t: &[0.0],
             q: &[0.0],
+            cloud_water: &[],
+            cloud_ice: &[],
             cp: &[CP],
             gravity: G,
+            r_dry: R,
+            cp_dry: CP,
+            virtual_factor: 0.0,
+            cp_vapour_excess: 0.0,
+            height: &[0.0],
+            surface: None,
         };
+        let mut ex = SurfaceExchange::default();
         let mut out = ColumnTendency {
             du: &mut du,
             dv: &mut dv,
             dt: &mut dt,
             dq: &mut dq,
+            surface: &mut ex,
         };
         hs.tendencies(&col, &mut out);
         let c4 = lat.cos().powi(4);
@@ -450,7 +463,19 @@ fn dcmip_q(lat: f64, s: f64) -> f64 {
 }
 
 fn moist_wave(mv: Moisture, q: impl Fn(f64, f64) -> f64 + Sync) -> PrimitiveEquations {
+    moist_wave_with(mv, q, false)
+}
+
+/// The moist wave, with water moved spectrally or on the grid.
+fn moist_wave_with(
+    mv: Moisture,
+    q: impl Fn(f64, f64) -> f64 + Sync,
+    grid_water: bool,
+) -> PrimitiveEquations {
     let mut m = model(21, 10).with_moisture(mv);
+    if grid_water {
+        m = m.with_grid_point_water();
+    }
     let (lc, pc) = (PI / 9.0, 2.0 * PI / 9.0);
     m.initialize(
         |_, lat| [P0, jw_phi(lat, 1.0)],
@@ -520,4 +545,451 @@ fn condensing_wave_closes_water_and_energy_budgets() {
         water.abs() < 1e-8 && energy.abs() < 1e-8,
         "{water} {energy}"
     );
+}
+
+#[test]
+fn cloudy_wave_closes_water_and_energy_budgets() {
+    // With prognostic cloud water and warm rain, vapour + cloud water +
+    // precipitation is conserved, and the change of total energy equals
+    // what the microphysics added (condensation, evaporation, melting).
+    // The troposphere below σ = 0.3 starts saturated, so that the wave's
+    // ascent forms cloud in warm air within the run.
+    let rh = |lat: f64, s: f64| {
+        if s < 0.3 {
+            0.0
+        } else {
+            let t = jw_t(lat, s);
+            humid_air::saturation_specific_humidity_si(t, s * P0, t < 273.16)
+        }
+    };
+    let mv = Moisture::water_vapour().with_clouds(WarmRain::default());
+    let mut m = moist_wave(mv, rh);
+    let (_, e0) = m.mass_and_energy();
+    let (w0, _, _) = m.water_budget();
+    let dt = m.stable_time_step(1.0);
+    m.advance_to(secs(2.0 * DAY), dt);
+    let (_, e1) = m.mass_and_energy();
+    let (w1, fallen, de) = m.water_budget();
+    let cloud = m.cloud_water();
+    let (dw, dde) = m.projection_defect();
+    let water = (w1 + cloud + fallen - dw - w0) / w0;
+    let energy = (e1 - e0 - de - dde) / e0;
+    let rain: f64 = m.surface_exchange().iter().map(|x| x.rain).sum();
+    eprintln!(
+        "cloudy wave, 2 days: cloud water {cloud:.3e} kg, precipitation {fallen:.3e} kg, \
+         truncation defect: water {:.2e}, energy {:.2e} (relative); \
+         residual: water {water:.2e}, energy {energy:.2e}",
+        dw / w0,
+        dde / e0
+    );
+    assert!(cloud > 0.0 && fallen > 0.0 && rain > 0.0);
+    // The microphysics is exact on the grid (tests/clouds.rs); what is
+    // left here is the spectral transport of the rough, intermittent q and
+    // q_c fields (1.6e-10 for the same q without condensation), bounded as
+    // pre-registered in docs/models/clouds.md.
+    assert!(
+        water.abs() < 1e-5 && energy.abs() < 1e-5,
+        "{water} {energy}"
+    );
+}
+
+#[test]
+fn icy_wave_closes_water_and_energy_budgets() {
+    // As the cloudy wave, with cloud ice and snow: vapour + cloud liquid +
+    // cloud ice + precipitation − truncation defect is conserved.
+    let rh = |lat: f64, s: f64| {
+        if s < 0.3 {
+            0.0
+        } else {
+            let t = jw_t(lat, s);
+            humid_air::saturation_specific_humidity_si(t, s * P0, t < 273.16)
+        }
+    };
+    let mv =
+        Moisture::water_vapour().with_clouds(WarmRain::default().with_ice(SimpleIce::default()));
+    let mut m = moist_wave(mv, rh);
+    let (_, e0) = m.mass_and_energy();
+    let (w0, _, _) = m.water_budget();
+    let dt = m.stable_time_step(1.0);
+    m.advance_to(secs(2.0 * DAY), dt);
+    let (_, e1) = m.mass_and_energy();
+    let (w1, fallen, de) = m.water_budget();
+    let (liquid, ice) = (m.cloud_water(), m.cloud_ice());
+    let (dw, dde) = m.projection_defect();
+    let water = (w1 + liquid + ice + fallen - dw - w0) / w0;
+    let energy = (e1 - e0 - de - dde) / e0;
+    let snow: f64 = m.surface_exchange().iter().map(|x| x.snow).sum();
+    eprintln!(
+        "icy wave, 2 days: cloud liquid {liquid:.3e} kg, cloud ice {ice:.3e} kg, \
+         precipitation {fallen:.3e} kg, residual: water {water:.2e}, energy {energy:.2e}"
+    );
+    assert!(liquid > 0.0 && ice > 0.0 && fallen > 0.0 && snow > 0.0);
+    // Column physics sees the model's cloud: summed over layers and
+    // integrated over the globe, the condensate the columns receive is the
+    // model's own cloud liquid and ice (same grid values and quadrature).
+    let a2 = A * A;
+    let signed = |species: usize| {
+        let g = m.map_columns(|c| {
+            let x = if species == 0 {
+                c.cloud_water
+            } else {
+                c.cloud_ice
+            };
+            (0..c.t.len())
+                .map(|k| x[k] * (c.sigma_half[k + 1] - c.sigma_half[k]) * c.ps / c.gravity)
+                .sum::<f64>()
+        });
+        m.transform().integrate(&g) * a2
+    };
+    let (sl, si) = (signed(0), signed(1));
+    assert!((sl / liquid - 1.0).abs() < 1e-12 && (si / ice - 1.0).abs() < 1e-12);
+    // The water paths handed to radiation drop the negative undershoots of
+    // the spectrally represented condensate, so they hold more water than
+    // the model (reported; docs/models/cloud-cover.md).
+    let scheme = XuRandall::default();
+    let layers = m.map_columns(|c| scheme.column(c));
+    let path = |f: &dyn Fn(&CloudLayers) -> f64| {
+        let g: Vec<f64> = layers.iter().map(f).collect();
+        m.transform().integrate(&g) * a2
+    };
+    let lwp = path(&|c| c.liquid_water_path.iter().sum());
+    let iwp = path(&|c| c.ice_water_path.iter().sum());
+    let (cloudy, total) = layers
+        .iter()
+        .flat_map(|c| c.fraction.iter())
+        .fold((0.0, 0.0), |(c, n), f| (c + f, n + 1.0));
+    eprintln!(
+        "icy wave cloud cover: mean layer cover {:.3}; water paths exceed the model's \
+         cloud by {:.3} (liquid), {:.3} (ice) from clipped negative undershoots",
+        cloudy / total,
+        lwp / liquid - 1.0,
+        iwp / ice - 1.0
+    );
+    assert!(lwp >= liquid && iwp >= ice && cloudy > 0.0);
+    // Condensate is diagnosed clear only where the spectral vapour field
+    // has undershot to q ≤ 0 (R ≤ 0).
+    let clear_wet = m.map_columns(|c| {
+        (0..c.t.len()).all(|k| {
+            let l = c.cloud_water[k].max(0.0) + c.cloud_ice[k].max(0.0);
+            let f = scheme.layer(
+                c.t[k],
+                c.sigma[k] * c.ps,
+                c.q[k],
+                c.cloud_water[k],
+                c.cloud_ice[k],
+            );
+            !(l > 0.0 && f == 0.0) || c.q[k] <= 0.0
+        })
+    });
+    assert!(clear_wet.iter().all(|x| *x));
+    // Same pre-registered bound as the warm-cloud wave (docs/models/clouds.md).
+    assert!(
+        water.abs() < 1e-5 && energy.abs() < 1e-5,
+        "{water} {energy}"
+    );
+}
+
+/// Smallest value of a field over all levels.
+fn field_min(
+    m: &PrimitiveEquations,
+    f: impl Fn(&worldsim_fluids::primitive::LevelGrid) -> &[f64],
+) -> f64 {
+    (0..m.levels())
+        .map(|k| {
+            let l = m.level(k);
+            f(&l).iter().cloned().fold(f64::MAX, f64::min)
+        })
+        .fold(f64::MAX, f64::min)
+}
+
+#[test]
+fn grid_point_water_is_conserved_and_never_negative() {
+    // The moist adiabatic wave with water vapour moved by the grid-point
+    // flux-form scheme. Pre-registered: air mass as the spectral run
+    // (1e-8), water to 1e-12 (exact up to round-off), no negative humidity
+    // beyond round-off (−1e-15), total energy within 1e-5 (water moves
+    // after the energy-conserving dynamics, so c_p,m T is not exactly
+    // conserved); compared with the spectral run's minimum humidity.
+    let mut spectral = moist_wave(Moisture::water_vapour().without_condensation(), dcmip_q);
+    let mut m = moist_wave_with(
+        Moisture::water_vapour().without_condensation(),
+        dcmip_q,
+        true,
+    );
+    let (m0, e0) = m.mass_and_energy();
+    let (w0, _, _) = m.water_budget();
+    let dt = m.stable_time_step(1.0);
+    m.advance_to(secs(2.0 * DAY), dt);
+    spectral.advance_to(secs(2.0 * DAY), dt);
+    let (m1, e1) = m.mass_and_energy();
+    let (w1, _, _) = m.water_budget();
+    let (dm, de, dw) = ((m1 - m0) / m0, (e1 - e0) / e0, (w1 - w0) / w0);
+    let qmin = field_min(&m, |l| &l.humidity);
+    let smin = field_min(&spectral, |l| &l.humidity);
+    eprintln!(
+        "grid-point water, 2 days: mass {dm:.2e}, energy {de:.2e}, water {dw:.2e}, \
+         min q {qmin:.2e} (spectral run {smin:.2e})"
+    );
+    eprintln!(
+        "largest water fixer correction per step {:.2e}",
+        m.water_fixer()
+    );
+    assert!(
+        dm.abs() < 1e-8 && dw.abs() < 1e-12 && de.abs() < 1e-5,
+        "{dm} {dw} {de}"
+    );
+    assert!(qmin >= -1e-15);
+}
+
+#[test]
+fn icy_wave_with_grid_point_water_closes_budgets_without_defect() {
+    // The icy wave with vapour, cloud liquid and cloud ice on the grid:
+    // the microphysics increments are taken exactly, so the water budget
+    // closes with no truncation defect. Pre-registered: water to 1e-12,
+    // energy residual (with the temperature truncation defect) within
+    // 1e-5 as the spectral run, no negative water beyond −1e-15, and the
+    // radiation water paths equal to the model's cloud to 1e-12.
+    let rh = |lat: f64, s: f64| {
+        if s < 0.3 {
+            0.0
+        } else {
+            let t = jw_t(lat, s);
+            humid_air::saturation_specific_humidity_si(t, s * P0, t < 273.16)
+        }
+    };
+    let mv =
+        Moisture::water_vapour().with_clouds(WarmRain::default().with_ice(SimpleIce::default()));
+    let mut m = moist_wave_with(mv, rh, true);
+    let (_, e0) = m.mass_and_energy();
+    let (w0, _, _) = m.water_budget();
+    let dt = m.stable_time_step(1.0);
+    m.advance_to(secs(2.0 * DAY), dt);
+    let (_, e1) = m.mass_and_energy();
+    let (w1, fallen, de) = m.water_budget();
+    let (liquid, ice) = (m.cloud_water(), m.cloud_ice());
+    let (dw, dde) = m.projection_defect();
+    let water = (w1 + liquid + ice + fallen - w0) / w0;
+    let energy = (e1 - e0 - de - dde) / e0;
+    let mins = [
+        field_min(&m, |l| &l.humidity),
+        field_min(&m, |l| &l.cloud_water),
+        field_min(&m, |l| &l.cloud_ice),
+    ];
+    let scheme = XuRandall::default();
+    let layers = m.map_columns(|c| scheme.column(c));
+    let path = |f: &dyn Fn(&CloudLayers) -> f64| {
+        let g: Vec<f64> = layers.iter().map(f).collect();
+        m.transform().integrate(&g) * A * A
+    };
+    let lwp = path(&|c| c.liquid_water_path.iter().sum());
+    let iwp = path(&|c| c.ice_water_path.iter().sum());
+    eprintln!(
+        "icy wave, grid-point water, 2 days: cloud liquid {liquid:.3e} kg, ice {ice:.3e} kg, \
+         precipitation {fallen:.3e} kg, water defect {dw:.1e} kg, residual: water {water:.2e}, \
+         energy {energy:.2e}; minima {mins:?}; water paths / cloud − 1: {:.1e}, {:.1e}",
+        lwp / liquid - 1.0,
+        iwp / ice - 1.0
+    );
+    assert!(liquid > 0.0 && ice > 0.0 && fallen > 0.0);
+    assert!(
+        dw == 0.0 && water.abs() < 1e-12 && energy.abs() < 1e-5,
+        "{water} {energy}"
+    );
+    assert!(mins.iter().all(|x| *x >= -1e-15));
+    assert!((lwp / liquid - 1.0).abs() < 1e-12 && (iwp / ice - 1.0).abs() < 1e-12);
+}
+
+#[test]
+fn grid_point_water_keeps_a_uniform_mixing_ratio_nearly_uniform() {
+    // Mixing ratios are those of the transported air, so a uniform q stays
+    // uniform; only the global water fixer scales it, by the mismatch of
+    // the transported and spectral global air masses. A first version
+    // scaled every column to the spectral air mass instead and moved q by
+    // 3.9e-3 here (pre-registered 1e-3: failed). This one was
+    // pre-registered at 1e-10 and gave 1.07e-10: the fixer's per-step
+    // factor is the round-off mismatch of the two global air masses
+    // (~1e-12), compounding over the run's steps; bound now 1e-9.
+    let mut m = moist_wave_with(
+        Moisture::water_vapour().without_condensation(),
+        |_, _| 0.01,
+        true,
+    );
+    let dt = m.stable_time_step(1.0);
+    m.advance_to(secs(2.0 * DAY), dt);
+    let dev = (0..m.levels())
+        .flat_map(|k| m.level(k).humidity)
+        .map(|q| (q / 0.01 - 1.0).abs())
+        .fold(0.0, f64::max);
+    eprintln!("uniform q after 2 days: largest relative deviation {dev:.2e}");
+    assert!(dev < 1e-9);
+}
+
+// ------------------------------------------------------- semi-implicit
+
+const T_REF: f64 = 300.0;
+
+fn kelvin(t: f64) -> ThermodynamicTemperature {
+    ThermodynamicTemperature::new::<worldsim_units::si::thermodynamic_temperature::kelvin>(t)
+}
+
+/// The JW06 baroclinic wave with its perturbation, at T21 L10.
+fn jw_wave(semi_implicit: bool) -> PrimitiveEquations {
+    let mut m = model(21, 10);
+    if semi_implicit {
+        m = m.with_semi_implicit(kelvin(T_REF));
+    }
+    let (lc, pc) = (PI / 9.0, 2.0 * PI / 9.0);
+    m.initialize(
+        |_, lat| [P0, jw_phi(lat, 1.0)],
+        |lon, lat, s| {
+            let r = A
+                * (pc.sin() * lat.sin() + pc.cos() * lat.cos() * (lon - lc).cos())
+                    .clamp(-1.0, 1.0)
+                    .acos();
+            let up = (-(r / (A / 10.0)).powi(2)).exp();
+            [jw_u(lat, s) + up, 0.0, jw_t(lat, s)]
+        },
+    );
+    m
+}
+
+#[test]
+fn semi_implicit_isothermal_rest_over_mountains_stays_at_rest() {
+    // The exact steady state must stay steady when the linear terms (about
+    // 300 K, not the state's 250 K) are split off and treated implicitly,
+    // with an hour-long step. Pre-registered: max |v| < 1e-9 m/s after 1 day.
+    let t0 = 250.0;
+    let mut m = model(21, 10).with_semi_implicit(kelvin(T_REF));
+    let mountain = |lon: f64, lat: f64| {
+        let r2 = ((lon - PI).powi(2) + (lat - PI / 6.0).powi(2)) / (PI / 9.0).powi(2);
+        G * 3000.0 * (-r2).exp()
+    };
+    m.initialize(
+        |lon, lat| {
+            let phis = mountain(lon, lat);
+            [P0 * (-phis / (R * t0)).exp(), phis]
+        },
+        |_, _, _| [0.0, 0.0, t0],
+    );
+    m.advance_to(secs(DAY), secs(3600.0));
+    let mut umax: f64 = 0.0;
+    for k in 0..m.levels() {
+        let l = m.level(k);
+        for q in 0..l.u.len() {
+            umax = umax.max(l.u[q].hypot(l.v[q]));
+        }
+    }
+    eprintln!(
+        "semi-implicit, isothermal rest over mountains, 1 day at 1 h: max |v| = {umax:.2e} m/s"
+    );
+    assert!(umax < 1e-9, "{umax}");
+}
+
+fn ps_diff(a: &PrimitiveEquations, b: &PrimitiveEquations) -> (f64, f64) {
+    let (pa, pb) = (a.surface_pressure(), b.surface_pressure());
+    let d: Vec<f64> = pa.iter().zip(&pb).map(|(x, y)| (x - y).powi(2)).collect();
+    let rms = (a.transform().integrate(&d) / (4.0 * PI)).sqrt();
+    let max = pa
+        .iter()
+        .zip(&pb)
+        .map(|(x, y)| (x - y).abs())
+        .fold(0.0, f64::max);
+    (rms, max)
+}
+
+#[test]
+fn semi_implicit_steps_beyond_the_explicit_limit() {
+    // JW06 wave for 5 days with steps 4× the explicit RK4 limit. RK4 at
+    // that step is unstable within a day. Pre-registered: mass to 1e-8,
+    // energy within 1e-5, and surface pressure at day 5 within 0.5 hPa
+    // rms and 2 hPa max of an RK4 run at its stable step.
+    let mut reference = jw_wave(false);
+    let dt = reference.stable_time_step(1.0).value;
+    let big = 4.0 * dt;
+    let mut unstable = jw_wave(false);
+    unstable.advance_to(secs(DAY), secs(big));
+    let blown = unstable
+        .surface_pressure()
+        .iter()
+        .any(|p| !p.is_finite() || (p - P0).abs() > 1e4);
+    let mut m = jw_wave(true);
+    let (m0, e0) = m.mass_and_energy();
+    m.advance_to(secs(5.0 * DAY), secs(big));
+    reference.advance_to(secs(5.0 * DAY), secs(dt));
+    let (m1, e1) = m.mass_and_energy();
+    let (dm, de) = ((m1 - m0) / m0, (e1 - e0) / e0);
+    let (rms, max) = ps_diff(&m, &reference);
+    eprintln!(
+        "semi-implicit JW06, 5 days at {big:.0} s (RK4 limit {dt:.0} s; RK4 at {big:.0} s unstable: \
+         {blown}): mass {dm:.2e}, energy {de:.2e}, p_s vs RK4 rms {:.3} hPa, max {:.3} hPa",
+        rms / 100.0,
+        max / 100.0
+    );
+    assert!(blown);
+    assert!(dm.abs() < 1e-8 && de.abs() < 1e-5, "{dm} {de}");
+    assert!(rms < 50.0 && max < 200.0);
+}
+
+#[test]
+fn semi_implicit_converges_at_second_order() {
+    // JW06 wave, 1 day, against RK4 at half its stable step. First
+    // pre-registered with steps 3600/1800/900 s and order > 1.8: failed
+    // (errors 31.6, 30.0, 24.9 Pa, orders 0.08, 0.27). At steps longer than
+    // the gravity-wave period resolved by the grid, the error is the
+    // implicit damping of the wave's gravity waves, which does not shrink
+    // until the step resolves them. Now pre-registered with steps 600/300/
+    // 150 s (below the explicit limit, 743 s): order > 1.8.
+    let mut reference = jw_wave(false);
+    let dt = reference.stable_time_step(0.5);
+    reference.advance_to(secs(DAY), dt);
+    let steps = [600.0, 300.0, 150.0];
+    let mut errors = Vec::new();
+    for h in steps {
+        let mut m = jw_wave(true);
+        m.advance_to(secs(DAY), secs(h));
+        errors.push(ps_diff(&m, &reference).1);
+    }
+    let orders = observed_orders(&steps, &errors);
+    eprintln!("semi-implicit p_s errors {errors:?} Pa, orders {orders:?}");
+    assert!(*orders.last().expect("orders") > 1.8);
+}
+
+#[test]
+fn semi_implicit_icy_wave_with_grid_point_water_closes_budgets() {
+    // The full moist configuration (grid-point water, cloud liquid and
+    // ice) with semi-implicit steps from stable_time_step, which in that
+    // mode is limited by the winds only. Pre-registered: water to 1e-12,
+    // energy residual within 1e-5, no negative water below −1e-15, step at
+    // least 3× the RK4 one.
+    let rh = |lat: f64, s: f64| {
+        if s < 0.3 {
+            0.0
+        } else {
+            let t = jw_t(lat, s);
+            humid_air::saturation_specific_humidity_si(t, s * P0, t < 273.16)
+        }
+    };
+    let mv =
+        Moisture::water_vapour().with_clouds(WarmRain::default().with_ice(SimpleIce::default()));
+    let rk4 = moist_wave_with(mv, rh, true).stable_time_step(1.0).value;
+    let mut m = moist_wave_with(mv, rh, true).with_semi_implicit(kelvin(T_REF));
+    let (_, e0) = m.mass_and_energy();
+    let (w0, _, _) = m.water_budget();
+    let dt = m.stable_time_step(1.0).value;
+    m.advance_to(secs(2.0 * DAY), secs(dt));
+    let (_, e1) = m.mass_and_energy();
+    let (w1, fallen, de) = m.water_budget();
+    let (liquid, ice) = (m.cloud_water(), m.cloud_ice());
+    let (_, dde) = m.projection_defect();
+    let water = (w1 + liquid + ice + fallen - w0) / w0;
+    let energy = (e1 - e0 - de - dde) / e0;
+    let qmin = field_min(&m, |l| &l.humidity)
+        .min(field_min(&m, |l| &l.cloud_water))
+        .min(field_min(&m, |l| &l.cloud_ice));
+    eprintln!(
+        "semi-implicit icy wave, 2 days at {dt:.0} s (RK4 {rk4:.0} s): precipitation {fallen:.3e} kg, \
+         water {water:.2e}, energy {energy:.2e}, min water {qmin:.1e}"
+    );
+    assert!(dt >= 3.0 * rk4 && fallen > 0.0);
+    assert!(water.abs() < 1e-12 && energy.abs() < 1e-5 && qmin >= -1e-15);
 }

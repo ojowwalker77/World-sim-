@@ -87,6 +87,26 @@ primitive equations in σ coordinates (spectral, Simmons–Burridge vertical):
 rest over mountains exact, balanced baroclinic flow at second order in the
 vertical, mass and energy conserved to 10⁻¹⁰ (`docs/models/primitive-equations.md`).
 
+Rivers and floods (`worldsim_fluids::shallow_water`): planar Saint-Venant
+equations over real terrain with the well-balanced hydrostatic
+reconstruction (Audusse et al. 2004), wetting and drying, Manning friction,
+and inflow-discharge, stage and normal-depth boundaries. A lake at rest over
+a bed with islands stays at rest to 10⁻¹⁶ m; Ritter and Stoker dam breaks,
+Thacker's oscillating paraboloids and flow over a bump (with a hydraulic jump
+placed within 0.35 cells) match the SWASHES exact solutions; uniform flow
+settles to Manning's normal depth within 10⁻⁸. The UCO laboratory flume
+dam breaks (Zenodo 10527310) are matched within 4–5 % of the initial depth
+in six of seven experiments. Rain on a plane follows the kinematic-wave
+hydrograph within 0.13 %. Optional Elder (κ/6 u* h) eddy viscosity for
+depth-scale turbulence; pier wakes shed vortices below a wake stability
+number of 0.1–0.2, as in shallow-water laboratory wakes. Model card:
+`docs/models/shallow-water-planar.md`.
+
+Rain soaking into soil (`worldsim_coupling::surface_runoff`): the surface
+flow over one Richards soil column per cell, with infiltration-excess
+runoff and run-on and a closed water ledger. Model card:
+`docs/models/surface-runoff-infiltration.md`.
+
 **M3b Ice and phase changes** (`worldsim-thermo::ice`, `::phase`)
 
 Ice Ih from IAPWS-06 (official check table to the last printed digit), the
@@ -122,6 +142,13 @@ from virial theory, and saturation specific humidity, as fast kernels for
 the atmosphere. Checked against exact IAPWS-95/IAPWS-06 equilibria and
 ASHRAE RP-1485 (enhancement factor within 1.5e-4 at 1 atm). Model card
 `docs/models/humid-air.md`.
+
+Freeze/thaw in flow cells (`worldsim-thermo::sea_ice`): the equilibrium of
+water or seawater with ice Ih from (pressure, bulk enthalpy, bulk salinity):
+temperature, brine fraction and brine salinity, with analytic derivatives
+for implicit solvers. Matches the official GSW frazil check values to
+2e-12 K and agrees with IAPWS-95 for pure water to 1.3e-5 K. Model card
+`docs/models/sea-ice-equilibrium.md`.
 
 **Radiation, part 1** (`worldsim-radiation`)
 
@@ -284,3 +311,74 @@ periodic surface-energy-balance solution on a semi-infinite soil at first
 order in time; a 50 m slab follows its exact annual cycle within 0.35 %;
 salt, water and heat budgets close to round-off. Model card:
 `docs/models/surface-energy-balance.md`.
+
+**M7f Sea ice** (`worldsim-coupling::sea_ice`)
+
+Ice on the slab ocean: when the mixed layer reaches its TEOS-10 freezing
+point it freezes (frazil, then growth at the base), the ice conducts heat
+to a surface energy balance, melts at the surface and base, and drains
+back to the ocean, raising and lowering the ocean's salinity as it goes.
+Gates: growth under a −20 °C surface matches the Stefan solution within
+0.03 %; a two-year seasonal cycle freezes 2 m of ice and melts it out
+with salt conserved bit for bit and energy and water to round-off. Model
+card: `docs/models/sea-ice.md`.
+
+**Atmosphere–surface coupling** (`worldsim-coupling::atmosphere_surface`)
+
+Land, ocean and sea ice under the global atmosphere: each step the
+atmosphere sees every column's skin, computes radiation and boundary-layer
+fluxes, and the surface answers with its implicit energy balance and the
+corrections that make the exchange exact. Gate: in a coupled aquaplanet
+the water the ocean loses equals the water the atmosphere gains to
+3e-10; air viscosity from kinetic theory within 1.1 % of CoolProp.
+
+**M7g Snow** (`worldsim-coupling::snow`)
+
+A layered snowpack on land and on sea ice, solved together with the soil
+or ice underneath: new snow whose
+density depends on air temperature and wind (Crocus), conduction through
+snow from Sturm et al. (1997), melt and refreezing from the IAPWS water–ice
+equilibrium, liquid water held in the pores and draining as runoff,
+settling under its own weight (Crocus viscosity, integrated exactly),
+sunlight absorbed with depth in three bands, and wet-snow grain growth
+(Brun 1989) that darkens it. Gates: settling within 1e-6 of an independent
+integration, steady conduction, refreezing and melt rates exact to 1e-6 K
+and 1e-9, and a full snow season on soil closing energy to 3e-11 W m⁻² and
+water exactly. Model card `docs/models/snow.md`.
+
+**Soil types** (`worldsim-coupling::soil`)
+
+A region's soil from its sand, clay and organic content: porosity, water
+retention and hydraulic conductivity (Cosby et al. 1984, Clapp & Hornberger
+1978, with peat mixed in by percolation theory), and thermal conductivity
+and heat capacity with water or ice in the pores (Johansen/Farouki, de
+Vries), all as in CLM5 with the engine's IAPWS water and ice. The dry
+conductivity is within 21 % of measurements on three soils. Model card
+`docs/models/soil-properties.md`.
+
+**Soil water** (`worldsim-coupling::soil_water`)
+
+Water moving down and up through the soil by the Richards equation in
+mixed form (Celia et al. 1990): rain and melt soak in, the excess runs off
+when the ground cannot take it, evaporation slows as the surface dries, and
+water drains at the base or rises from a water table. The water balance
+closes to round-off. Steady profiles match the closed form at second order,
+and the Celia et al. infiltration benchmark matches an independent SciPy
+solution to 1.4 mm of head. Model card `docs/models/soil-water.md`.
+
+**Frozen ground** (`worldsim-coupling::ground`)
+
+Soil water and soil heat together, with pore water freezing and thawing
+over the range of temperatures its pores allow (Dall'Amico et al. 2011,
+"freezing = drying" with the Clapeyron equation and IAPWS water and ice).
+Frozen ground sheds rain, a freezing front draws water up from below, and
+moving water carries its heat. A thaw front matches the Neumann solution to
+0.24 %; a year of freezing, thawing and rain conserves water to 10⁻¹⁵ m and
+energy to 3×10⁻⁶ J m⁻². Model card `docs/models/frozen-ground.md`.
+
+The land surface can now stand on this ground (`LandColumn::with_ground`):
+rain and snowmelt soak in or run off, evaporation draws on the soil water
+and slows as the top dries (Kelvin equation for the surface humidity), and
+frozen ground sheds rain. Water and heat budgets close across air, snow
+and soil. Model card `docs/models/surface-energy-balance.md`, "Land over
+ground".

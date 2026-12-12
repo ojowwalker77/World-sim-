@@ -10,9 +10,25 @@ use crate::fluid::ThermoError;
 /// bisection every third non-Newton step so the bracket always shrinks.
 /// Converges when the bracket or the step is below `rel_tol` of |x|.
 pub(crate) fn bracketed<F>(
+    f: F,
+    lo: f64,
+    hi: f64,
+    rel_tol: f64,
+    what: &'static str,
+) -> Result<f64, ThermoError>
+where
+    F: FnMut(f64) -> Result<(f64, Option<f64>), ThermoError>,
+{
+    bracketed_from(f, lo, hi, 0.5 * (lo + hi), rel_tol, what)
+}
+
+/// [`bracketed`] starting from the guess `x0` (used when it lies strictly
+/// inside the bracket; otherwise the midpoint).
+pub(crate) fn bracketed_from<F>(
     mut f: F,
     mut lo: f64,
     mut hi: f64,
+    x0: f64,
     rel_tol: f64,
     what: &'static str,
 ) -> Result<f64, ThermoError>
@@ -30,7 +46,11 @@ where
     if flo.signum() == fhi.signum() {
         return Err(ThermoError::NoConvergence(what));
     }
-    let mut x = 0.5 * (lo + hi);
+    let mut x = if x0 > lo && x0 < hi {
+        x0
+    } else {
+        0.5 * (lo + hi)
+    };
     let mut slow = 0;
     for _ in 0..300 {
         let (fx, dfx) = f(x)?;

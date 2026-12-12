@@ -44,7 +44,7 @@
 
 use crate::fluid::ThermoError;
 use crate::ice::ice_ih_si;
-use crate::solve::bracketed;
+use crate::solve::bracketed_from;
 use worldsim_units::prelude::*;
 use worldsim_units::si::{
     acceleration::meter_per_second_squared, available_energy::joule_per_kilogram,
@@ -134,15 +134,26 @@ impl std::ops::Add for GibbsDerivatives {
     }
 }
 
-/// y^j and its first two derivatives with respect to y (0 where j is
-/// too small, so 0⁰ terms behave).
+/// v⁰ … v⁸ (the tables use exponents up to 7).
 #[inline]
-fn mono(v: f64, j: i32) -> (f64, f64, f64) {
+fn powers(v: f64) -> [f64; 9] {
+    let mut p = [1.0; 9];
+    for n in 1..9 {
+        p[n] = p[n - 1] * v;
+    }
+    p
+}
+
+/// y^j and its first two derivatives with respect to y (0 where j is
+/// too small, so 0⁰ terms behave), from the power table of y.
+#[inline]
+fn mono(pw: &[f64; 9], j: i32) -> (f64, f64, f64) {
+    let ju = j as usize;
     let jf = j as f64;
-    let p0 = v.powi(j);
-    let p1 = if j >= 1 { jf * v.powi(j - 1) } else { 0.0 };
+    let p0 = pw[ju];
+    let p1 = if j >= 1 { jf * pw[ju - 1] } else { 0.0 };
     let p2 = if j >= 2 {
-        jf * (jf - 1.0) * v.powi(j - 2)
+        jf * (jf - 1.0) * pw[ju - 2]
     } else {
         0.0
     };
@@ -160,10 +171,11 @@ const DS: f64 = 1000.0;
 pub fn water_part_si(t: f64, p: f64) -> GibbsDerivatives {
     let y = (t - CELSIUS_ZERO) * DY;
     let z = (p - STANDARD_PRESSURE) * DZ;
+    let (yp, zp) = (powers(y), powers(z));
     let mut d = GibbsDerivatives::default();
     for &(j, k, c) in WATER.iter() {
-        let (yj, yj1, yj2) = mono(y, j);
-        let (zk, zk1, zk2) = mono(z, k);
+        let (yj, yj1, yj2) = mono(&yp, j);
+        let (zk, zk1, zk2) = mono(&zp, k);
         d.g += c * yj * zk;
         d.g_t += c * yj1 * zk;
         d.g_p += c * yj * zk1;
@@ -189,20 +201,21 @@ pub fn saline_part_si(sa: f64, t: f64, p: f64) -> GibbsDerivatives {
     let x = x2.sqrt();
     let y = (t - CELSIUS_ZERO) * DY;
     let z = (p - STANDARD_PRESSURE) * DZ;
+    let (xp, yp, zp) = (powers(x), powers(y), powers(z));
     let mut d = GibbsDerivatives::default();
     // Polynomial part. x^i = x2^(i/2): ∂/∂S_g = (i/2) SFAC x^(i−2),
     // ∂²/∂S_g² = (i/2)(i/2 − 1) SFAC² x^(i−4).
     for &(i, j, k, c) in SALINE.iter() {
         let h = i as f64 / 2.0;
-        let xi = x.powi(i);
-        let xs = h * SFAC_G * x.powi(i - 2);
-        let xss = if i == 2 {
-            0.0
-        } else {
-            h * (h - 1.0) * SFAC_G * SFAC_G * x.powi(i - 4)
+        let xi = xp[i as usize];
+        let xs = h * SFAC_G * xp[i as usize - 2];
+        let xss = match i {
+            2 => 0.0,
+            3 => h * (h - 1.0) * SFAC_G * SFAC_G / x,
+            _ => h * (h - 1.0) * SFAC_G * SFAC_G * xp[i as usize - 4],
         };
-        let (yj, yj1, yj2) = mono(y, j);
-        let (zk, zk1, zk2) = mono(z, k);
+        let (yj, yj1, yj2) = mono(&yp, j);
+        let (zk, zk1, zk2) = mono(&zp, k);
         d.g += c * xi * yj * zk;
         d.g_s += c * xs * yj * zk;
         d.g_ss += c * xss * yj * zk;
@@ -217,7 +230,7 @@ pub fn saline_part_si(sa: f64, t: f64, p: f64) -> GibbsDerivatives {
     // x² ln x part: ∂/∂S_g = SFAC (ln x + ½), ∂²/∂S_g² = SFAC/(2 S_g).
     let lnx = x.ln();
     for &(j, c) in SALINE_LOG.iter() {
-        let (yj, yj1, yj2) = mono(y, j);
+        let (yj, yj1, yj2) = mono(&yp, j);
         if x > 0.0 {
             d.g += c * x2 * lnx * yj;
             d.g_t += c * x2 * lnx * yj1;
@@ -547,7 +560,10 @@ pub fn freezing_temperature(
 pub fn freezing_temperature_si(sa: f64, p: f64) -> Result<f64, ThermoError> {
     // d/dT (μ_W − g_Ih) = −s_W + s_Ih = −(h_W − h_Ih)/T < 0 on the
     // equilibrium line (melting absorbs heat), so the root is bracketed.
-    bracketed(
+    // Start near the answer: about −55 K per unit S_A and −75 mK/MPa
+    // (TEOS-10 manual, fig. 3.33 slopes); Newton then needs 2–3 steps.
+    let guess = 273.1525 - 55.0 * sa - 7.5e-8 * (p - STANDARD_PRESSURE);
+    bracketed_from(
         |t| {
             let sw = state_si(sa, t, p);
             let ice = ice_ih_si(t, p);
@@ -558,6 +574,7 @@ pub fn freezing_temperature_si(sa: f64, p: f64) -> Result<f64, ThermoError> {
         },
         240.0,
         275.0,
+        guess,
         1e-14,
         "seawater freezing temperature",
     )
