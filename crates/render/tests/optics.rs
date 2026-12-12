@@ -191,3 +191,123 @@ fn colorchecker_patches_are_measured_rows() {
         "first value",
     );
 }
+
+#[test]
+fn mie_matches_miepython() {
+    use num_complex::Complex64;
+    use worldsim_render::mie::mie;
+    // Oracle: miepython 3.4.0 efficiencies_mx(m, x) -> (qext, qsca, qback, g)
+    // (tools/oracles/render_optics.py), to 1e-9.
+    for (m, x, qext, qsca, g) in ORACLE_MIE {
+        let r = mie(x, Complex64::new(m.0, m.1), &[1.0, -1.0]);
+        close(r.q_ext, qext, 1e-9 * qext, "Qext");
+        close(r.q_sca, qsca, 1e-9 * qsca, "Qsca");
+        close(r.g, g, 1e-9, "g");
+    }
+}
+/// (m = n − ik as (n, k), size parameter x, Q_ext, Q_sca, g).
+type MieCase = ((f64, f64), f64, f64, f64, f64);
+const ORACLE_MIE: [MieCase; 6] = [
+    (
+        (1.55, 0.0),
+        3.0,
+        3.7022013474601443,
+        3.7022013474601443,
+        0.7078636530707855,
+    ),
+    (
+        (1.4, 0.009),
+        0.5,
+        0.02037028156450208,
+        0.009700319049051456,
+        0.04681250054482687,
+    ),
+    (
+        (1.4, 0.009),
+        10.0,
+        1.835090513264219,
+        1.4723610501786777,
+        0.6352696717725052,
+    ),
+    (
+        (1.4, 0.009),
+        150.0,
+        2.06835026694371,
+        1.1160589258563691,
+        0.9618137306718066,
+    ),
+    (
+        (1.33, 0.0),
+        1000.0,
+        2.016578312848162,
+        2.016578312848162,
+        0.8830931644382335,
+    ),
+    (
+        (1.5, 0.1),
+        25.0,
+        2.224327902550022,
+        1.1536766126328084,
+        0.9452347485945003,
+    ),
+];
+
+#[test]
+fn aerosol_mie_reproduces_aeronet_retrievals() {
+    use worldsim_render::aerosol::{gsfc, PARIS};
+    // Dubovik et al. (2002) Table 1: the retrieved single-scattering albedo
+    // and asymmetry parameter at 440 and 670 nm (with their std devs) must
+    // follow from the retrieved size distribution and refractive index.
+    for (name, model, tau, w, g, sw, sg) in [
+        // ω0, n and k are tabulated for τ(440) ≥ 0.4 (table footnote).
+        ("Paris", PARIS, 0.5, [0.94, 0.93], [0.68, 0.61], 0.03, 0.07),
+        (
+            "GSFC",
+            gsfc(0.5),
+            0.5,
+            [0.98, 0.97],
+            [0.68, 0.59],
+            0.02,
+            0.08,
+        ),
+    ] {
+        let mut taus = Vec::new();
+        for (j, l) in [440.0, 670.0].into_iter().enumerate() {
+            let o = model.optics(tau, l, 160);
+            assert!(
+                (o.omega0 - w[j]).abs() <= sw,
+                "{name} ω0({l}) = {} vs {}",
+                o.omega0,
+                w[j]
+            );
+            assert!(
+                (o.g - g[j]).abs() <= sg,
+                "{name} g({l}) = {} vs {}",
+                o.g,
+                g[j]
+            );
+            // Phase function normalised and consistent with g.
+            let n = 20000;
+            let (mut norm, mut mean) = (0.0, 0.0);
+            for i in 0..n {
+                let th = std::f64::consts::PI * (i as f64 + 0.5) / n as f64;
+                let dw = 2.0 * std::f64::consts::PI * th.sin() * std::f64::consts::PI / n as f64;
+                norm += o.phase(th.cos()) * dw;
+                mean += o.phase(th.cos()) * th.cos() * dw;
+            }
+            close(norm, 1.0, 5e-3, "∫P dΩ");
+            close(mean, o.g, 5e-3, "⟨cos Θ⟩");
+            taus.push(o.tau_ext);
+        }
+        // The size distribution belongs to τ(440): Mie must give it back
+        // (within the spread of the regressions in Table 1, ~30 %), and the
+        // Ångström exponent must lie in the site's observed range 1.2–2.5.
+        assert!(
+            (taus[0] / tau - 1.0).abs() < 0.3,
+            "{name} τ(440) = {} vs {tau}",
+            taus[0]
+        );
+        let alpha = -(taus[0] / taus[1]).ln() / (440.0f64 / 670.0).ln();
+        assert!((1.2..=2.5).contains(&alpha), "{name} Ångström {alpha}");
+    }
+}

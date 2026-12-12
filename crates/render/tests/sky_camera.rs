@@ -3,6 +3,7 @@
 use std::f64::consts::PI;
 
 use worldsim_radiation::{rayleigh, solar, standard_atmosphere};
+use worldsim_render::aerosol::{AerosolLayer, PARIS};
 use worldsim_render::camera::MiniatureCamera;
 use worldsim_render::math::Vec3;
 use worldsim_render::sky::*;
@@ -200,4 +201,46 @@ fn chief_ray_projection_round_trips() {
         close(px, x, 1e-12, "x");
         close(py, y, 1e-12, "y");
     }
+}
+
+#[test]
+fn aerosol_dims_the_sun_by_its_optical_depth_and_brightens_the_aureole() {
+    // AERONET Paris model (Dubovik et al. 2002) at τ(440) = 0.5, 1.5 km
+    // scale height. With the Sun overhead the extra extinction of the
+    // direct beam is exactly exp(−τ_a(λ)) of the layer's Mie optics.
+    let layer = AerosolLayer::new(&PARIS, 0.5, 1500.0, &Sky::lambdas());
+    let zenith = Vec3::new(0.0, 1.0, 0.0);
+    let clear = Sky::with_sun(zenith, 1.0);
+    let hazy = Sky::with_aerosol(zenith, 1.0, Some(&layer));
+    for o in layer.optics.iter().step_by(10) {
+        let t = hazy.sun_irradiance.at(o.lambda) / clear.sun_irradiance.at(o.lambda);
+        close(t, (-o.tau_ext).exp(), 2e-3, "aerosol transmittance");
+    }
+    // Aerosol extinction falls with wavelength (Ångström > 0): the low Sun
+    // gets redder still.
+    let low = Vec3::new(0.99, 0.141, 0.0).normalize();
+    let (c, h) = (
+        Sky::with_sun(low, 1.0),
+        Sky::with_aerosol(low, 1.0, Some(&layer)),
+    );
+    let red = |s: &Sky| s.sun_irradiance.at(650.0) / s.sun_irradiance.at(450.0);
+    assert!(red(&h) > 1.3 * red(&c), "{} vs {}", red(&h), red(&c));
+    // Strong forward scattering (g ≈ 0.7): the sky 5° from the Sun is many
+    // times brighter than the clear sky there, while the sky opposite the
+    // Sun gains much less.
+    // Low Sun (elevation ≈ 8°): look 5° above it, and toward the
+    // antisolar side at the same elevation.
+    let up5 = (low.y.asin() + 5.0_f64.to_radians()).sin_cos();
+    let near = Vec3::new(up5.1, up5.0, 0.0);
+    let far = Vec3::new(-up5.1, up5.0, 0.0);
+    let gain = |d: Vec3| h.radiance(d, 550.0) / c.radiance(d, 550.0);
+    assert!(
+        gain(near) > 3.0 * gain(far),
+        "{} vs {}",
+        gain(near),
+        gain(far)
+    );
+    // Antisolar, the haze dims the beam along its long slant path more than
+    // its weak backscatter adds (single scattering only).
+    assert!(gain(far) < 1.0, "{}", gain(far));
 }

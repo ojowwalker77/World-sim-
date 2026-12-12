@@ -12,6 +12,7 @@
 use std::path::PathBuf;
 
 use worldsim_radiation::solar::julian_date;
+use worldsim_render::aerosol::{AerosolLayer, PARIS};
 use worldsim_render::camera::MiniatureCamera;
 use worldsim_render::diorama::{build, materials, river_sea, TownLayout};
 use worldsim_render::integrator::{render, Environment, RenderSettings, Scene};
@@ -34,6 +35,10 @@ fn main() {
     let mut wind_dir: f64 = 90.0;
     let mut fetch = 800.0;
     let mut time = 0.0;
+    // AERONET Paris urban-industrial model (Dubovik et al. 2002, Table 1);
+    // 0.26 is the site's mean tau(440). Scale height is a scene input.
+    let mut aerosol_tau = 0.26;
+    let mut aerosol_h = 1500.0;
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
     while i < args.len() {
@@ -58,6 +63,12 @@ fn main() {
             }
             "--fetch" => fetch = v.parse().expect("fetch, m"),
             "--time" => time = v.parse().expect("time, s"),
+            "--aerosol-tau440" => {
+                aerosol_tau = v
+                    .parse()
+                    .expect("aerosol optical depth at 440 nm (0: clear)")
+            }
+            "--aerosol-height" => aerosol_h = v.parse().expect("aerosol scale height, m"),
             "--look" => {
                 let p: Vec<f64> = v.split(',').map(|s| s.parse().expect("x,y,z")).collect();
                 look = Some((p[0], p[1], p[2]));
@@ -82,7 +93,9 @@ fn main() {
         scene_heading: 0.0,
     };
     let t0 = std::time::Instant::now();
-    let sky = Sky::new(&place);
+    let aerosol = (aerosol_tau > 0.0)
+        .then(|| AerosolLayer::new(&PARIS, aerosol_tau, aerosol_h, &Sky::lambdas()));
+    let sky = Sky::with_aerosol(place.direction(), place.distance_au(), aerosol.as_ref());
     let sd = sky.sun_dir;
     eprintln!(
         "sun elevation {:.2} deg, azimuth-from-north {:.1} deg (sky {:.1} s)",

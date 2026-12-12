@@ -21,6 +21,7 @@
 //!
 //! Model card: `docs/models/spectral-rendering.md`.
 
+pub mod aerosol;
 pub mod camera;
 pub mod diorama;
 pub mod geometry;
@@ -28,6 +29,7 @@ pub mod image;
 pub mod integrator;
 pub mod material;
 pub mod math;
+pub mod mie;
 pub mod optics;
 pub mod sky;
 pub mod spectrum;
