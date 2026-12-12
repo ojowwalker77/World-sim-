@@ -47,6 +47,10 @@
 //! - [`soil`]: thermal and hydraulic properties of a soil from its sand,
 //!   clay and organic content (CLM5: Cosby, Clapp–Hornberger, Johansen/
 //!   Farouki, de Vries). Model card: `soil-properties.md`.
+//! - [`soil_water`]: vertical water flow in soil by the Richards equation
+//!   (mixed form, exact water balance), with infiltration-excess runoff,
+//!   supply-limited evaporation and free or water-table drainage. Model
+//!   card: `soil-water.md`.
 //! - [`atmosphere_surface`]: runs land and sea-ice tiles under the global
 //!   atmosphere (`worldsim_fluids::primitive`), exchanging fluxes and
 //!   implicit corrections each step. Model card:
@@ -72,6 +76,7 @@ pub mod phase_change;
 pub mod sea_ice;
 pub mod snow;
 pub mod soil;
+pub mod soil_water;
 pub mod splitting;
 pub mod surface;
 pub mod thermoelastic;
