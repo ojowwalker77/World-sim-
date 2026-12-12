@@ -426,10 +426,7 @@ fn lot_free(l: &TownLayout, x: f64, z: f64) -> bool {
         return false;
     }
     let (hx, hz) = l.hall;
-    if (x - hx).abs() < 70.0 && (z - hz).abs() < 50.0 {
-        return false;
-    }
-    true
+    (x - hx).abs() >= 70.0 || (z - hz).abs() >= 50.0
 }
 
 fn trees(m: &mut MeshBuilder, l: &TownLayout) {
