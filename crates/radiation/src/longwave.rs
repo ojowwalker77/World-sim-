@@ -98,6 +98,11 @@ impl AngularQuadrature {
     pub fn mu(&self) -> &[f64] {
         &self.mu
     }
+
+    /// Flux weights 2π wᵢ μᵢ (F = Σ weightᵢ Iᵢ).
+    pub fn weight(&self) -> &[f64] {
+        &self.weight
+    }
 }
 
 impl Default for AngularQuadrature {

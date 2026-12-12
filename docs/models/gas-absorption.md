@@ -11,7 +11,10 @@ solar reference spectrum (`solar_spectrum`) and the tooling that fetches
 HITRAN2024 line lists with recorded hashes. Part 2c adds the other
 continua of MT_CKD 4.3 (`continua`): CO₂, collision-induced O₂ and N₂
 bands, the O₂ Herzberg and far-UV continua and the O₃ Chappuis,
-Hartley–Huggins and Hartley bands.
+Hartley–Huggins and Hartley bands. Part 3a adds the line-by-line
+longwave reference for a column (`lbl_longwave`), the multigrid line
+summation that makes it affordable (`multigrid`) and the CKDMIP benchmark
+(`ckdmip`, `data/ckdmip`).
 
 ## Governing equations
 Cross section per molecule of a gas, at wavenumber ν:
@@ -28,6 +31,18 @@ Cross section per molecule of a gas, at wavenumber ν:
 - Wings: each line is evaluated within ±25 cm⁻¹ of its centre. For water
   vapour the profile value at 25 cm⁻¹ is subtracted inside the cut (the
   "pedestal"), the convention that defines the MT_CKD continuum.
+- Column reference (`lbl_longwave`, LBLRTM's conventions, `oprop.f90`
+  `CONVF4`/`RADFN`): every gas cut at 25 cm⁻¹ with the Lorentz pedestal
+  L(25 cm⁻¹) subtracted, CO₂ with (2 − Δ²/c²)L(c), which matches value and
+  slope at the cut; the Van Vleck–Huber form
+  k(ν) = N S(T) R(ν,T)/R(ν*,T) [g(ν − ν*) + g(ν + ν*)] (the mirror term
+  only reaches ν ≥ 0 for ν* < 25 cm⁻¹), so the line-centre intensity is
+  exactly S(T); plus the continua. Layer amounts N = x Δp N_A/(g₀ M) with
+  CKDMIP's M = 28.970 g mol⁻¹.
+- Longwave transfer (no scattering): for each Gauss–Legendre angle μ,
+  I_out = I_in e^{−τ/μ} + B_exit(1 − f) + B_entry(f − e^{−τ/μ}),
+  f = (1 − e^{−τ/μ})/(τ/μ), the Planck source linear in τ between the
+  half-level temperatures; F = Σ 2π wᵢ μᵢ Iᵢ.
 
 | Symbol | Meaning | SI unit |
 | --- | --- | --- |
@@ -148,6 +163,31 @@ apart from the profile area beyond the cut-off.
   next to |w|, and this keeps it at full relative precision.
 - Cross sections: direct summation over lines on a caller-supplied
   ascending grid, with each line's range found by binary search.
+- Faddeeva function for |z| ≥ 10 (far wings, and the whole of a strongly
+  pressure-broadened line): the asymptotic series, 2–9 terms by |z|, with
+  e^{−z²} added only near the real axis (y < 1) where it is not negligible.
+- Column reference: multigrid summation (`multigrid`). Level k has spacing
+  4ᵏh₀; a line is evaluated exactly on level k within 64 spacings of its
+  centre, and level k stores the difference from the cubic interpolation of
+  the line's own samples on level k + 1, so after interpolating down, level
+  0 is exact within 64 h₁ of every line and a cubic interpolation of smooth
+  far wings elsewhere. Each line stops at the first level whose radius
+  reaches the cut-off or beyond which less than its share of the budget of
+  area lies (rigorous Lorentz + Gauss tail bound). Cost per line and layer:
+  ~128 Voigt evaluations per level, about 4–7 levels.
+- h₀ per layer and 5 cm⁻¹ block: the largest power-of-two multiple of the
+  output spacing below a quarter of the narrowest Voigt half width near the
+  block (LBLRTM's `SAMPLE = 4`) and 0.02 cm⁻¹; level 0 is interpolated
+  (four-point Lagrange) to the output grid, which is CKDMIP's: 0.0002 cm⁻¹
+  below 1300, 0.001 to 1700, 0.005 to 3260 cm⁻¹ (7.2 million points).
+- Weak lines: per gas and layer, the weakest are dropped while the sum of
+  N S φ (φ = largest R(ν)/R(ν*) within the cut) stays below half the
+  layer's share of 0.002 cm⁻¹; the other half bounds the cut wings. The
+  dropped ∫τ dν per gas over the column is at most 0.002 cm⁻¹ (flux error
+  ≲ 2πB·0.002 cm⁻¹ ≈ 0.006 W m⁻²).
+- Optical depths are kept in four groups (H₂O+O₃+O₂+N₂, CO₂, CH₄, N₂O)
+  so that concentration scenarios are scale factors, as in CKDMIP; this
+  neglects the change of self-broadening with the scaled gas (x ≤ 0.2 %).
 
 ## Verification
 | Test | Reference | Tolerance | Status |

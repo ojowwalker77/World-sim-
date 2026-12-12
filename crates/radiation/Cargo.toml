@@ -12,6 +12,7 @@ worldsim-units.workspace = true
 worldsim-constants.workspace = true
 
 [dev-dependencies]
+lzma-rs = "0.3.0"
 worldsim-verify.workspace = true
 
 [lints]
