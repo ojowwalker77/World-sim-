@@ -170,6 +170,21 @@ function within 2·10⁻¹⁴ of 40-digit mpmath (and accurate to the far line
 wings), and cross sections that match the HITRAN reference code HAPI to its
 own Voigt accuracy. Model card `docs/models/gas-absorption.md`.
 
+Line-by-line longwave reference (`worldsim_radiation::{multigrid, lbl_longwave,
+ckdmip}`): HITRAN2024 lines plus MT_CKD 4.3 continua on the CKDMIP spectral
+grid. Layer optical depths equal AER's LBLRTM (built from source, same lines)
+to 10⁻³; on the 50 CKDMIP benchmark columns the outgoing longwave flux is
+within 0.7 W m⁻² rms of CKDMIP's LBLRTM fluxes and greenhouse forcing within
+0.03–0.12 W m⁻².
+
+Fast gas optics (`worldsim_radiation::{ckd_model, afgl}`): ECMWF's ecCKD 1.0
+longwave k-distribution (32 g-points, Apache-2.0), on the column interface.
+It reproduces the line-by-line fluxes to 0.14 W m⁻² rms in OLR and heating
+rates to 0.2 K/day, and holds on 50 independent profiles. U.S. Standard
+Atmosphere: OLR 259.2 W m⁻², CO₂ doubling forcing 2.74 W m⁻² at the top
+and 5.22 at the tropopause (line by line: 259.6, 2.79, 5.19). Model card
+`docs/models/ckd-gas-optics.md`.
+
 Next: **M2b** rigid-body rotation (Euler's equations), and water follow-ups:
 an ice-aware (ρ, u) equilibrium for freezing flow cells.
 
