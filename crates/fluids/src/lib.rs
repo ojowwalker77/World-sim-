@@ -9,6 +9,7 @@
 
 pub mod boundary_layer;
 pub mod boussinesq;
+pub mod cloud_cover;
 pub mod clouds;
 pub mod convection;
 pub mod eos;

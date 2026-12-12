@@ -194,6 +194,12 @@ pub struct ColumnState<'a> {
     pub t: &'a [f64],
     /// Specific humidity, kg kg⁻¹ (zero for dry air).
     pub q: &'a [f64],
+    /// Cloud liquid water, kg kg⁻¹ of moist air; empty when the model
+    /// carries no cloud water ([`Moisture::with_clouds`]).
+    pub cloud_water: &'a [f64],
+    /// Cloud ice, kg kg⁻¹ of moist air; empty when the model carries no
+    /// cloud ice.
+    pub cloud_ice: &'a [f64],
     /// Isobaric heat capacity of each layer, c_p,m = c_p(1 + (δ − 1)q),
     /// J kg⁻¹ K⁻¹: heating dT/dt = (g/c_p,m) ∂F/∂p conserves the model's
     /// energy with it.
@@ -612,6 +618,7 @@ impl PrimitiveEquations {
         v: &[&[f64]],
         t: &[&[f64]],
         q: &[&[f64]],
+        cloud: &[Vec<&[f64]>],
         f: impl Fn(&ColumnState) -> R + Sync,
     ) -> Vec<R> {
         let nk = self.levels();
@@ -631,6 +638,13 @@ impl PrimitiveEquations {
                     .map(|k| if q.is_empty() { 0.0 } else { q[k][i] })
                     .collect();
                 let cp: Vec<f64> = cq.iter().map(|x| self.gas.cp * (1.0 + dcp * x)).collect();
+                let species = |n: usize| -> Vec<f64> {
+                    cloud
+                        .get(n)
+                        .map(|c| (0..nk).map(|k| c[k][i]).collect())
+                        .unwrap_or_default()
+                };
+                let (cw, ci) = (species(0), species(1));
                 // Heights from the Simmons–Burridge hydrostatic relation.
                 let mut height = vec![0.0; nk];
                 let mut below = 0.0;
@@ -653,6 +667,8 @@ impl PrimitiveEquations {
                     v: &cv,
                     t: &ct,
                     q: &cq,
+                    cloud_water: &cw,
+                    cloud_ice: &ci,
                     cp: &cp,
                     gravity: self.planet.g,
                     r_dry: r,
@@ -669,15 +685,20 @@ impl PrimitiveEquations {
     /// Evaluates `f` on every column of the current state (diagnostics:
     /// fluxes, column integrals), in grid order (latitude-major).
     pub fn map_columns<R: Send>(&self, f: impl Fn(&ColumnState) -> R + Sync) -> Vec<R> {
-        let (lg, uc, vc, tg, qg) = self.grid_columns_now();
+        let (lg, uc, vc, tg, qg, cg) = self.grid_columns_now();
         let us: Vec<&[f64]> = uc.iter().map(|x| x.as_slice()).collect();
         let vs: Vec<&[f64]> = vc.iter().map(|x| x.as_slice()).collect();
         let ts: Vec<&[f64]> = tg.iter().map(|x| x.as_slice()).collect();
         let qs: Vec<&[f64]> = qg.iter().map(|x| x.as_slice()).collect();
-        self.map_grid_columns(self.t, &lg, &us, &vs, &ts, &qs, f)
+        let cs: Vec<Vec<&[f64]>> = cg
+            .iter()
+            .map(|c| c.iter().map(|x| x.as_slice()).collect())
+            .collect();
+        self.map_grid_columns(self.t, &lg, &us, &vs, &ts, &qs, &cs, f)
     }
 
-    /// Grid ln p_s and per-level U, V, T, q of the current state.
+    /// Grid ln p_s, per-level U, V, T, q and per-species, per-level
+    /// condensate of the current state.
     #[allow(clippy::type_complexity)]
     fn grid_columns_now(
         &self,
@@ -687,6 +708,7 @@ impl PrimitiveEquations {
         Vec<Vec<f64>>,
         Vec<Vec<f64>>,
         Vec<Vec<f64>>,
+        Vec<Vec<Vec<f64>>>,
     ) {
         let a = self.planet.radius;
         let lg = self.sht.synthesis(&self.state.lnps);
@@ -702,7 +724,13 @@ impl PrimitiveEquations {
                 qg.push(self.sht.synthesis(&self.state.q[k]));
             }
         }
-        (lg, uc, vc, tg, qg)
+        let cg = self
+            .state
+            .cloud
+            .iter()
+            .map(|c| c.iter().map(|x| self.sht.synthesis(x)).collect())
+            .collect();
+        (lg, uc, vc, tg, qg, cg)
     }
 
     /// Column-physics tendencies on the grid for the given level fields:
@@ -716,6 +744,7 @@ impl PrimitiveEquations {
         v: &[&[f64]],
         t: &[&[f64]],
         q: &[&[f64]],
+        cloud: &[Vec<&[f64]>],
     ) -> Option<([Vec<Vec<f64>>; 4], Vec<SurfaceExchange>)> {
         if self.forcing.is_empty() && self.correction.is_none() {
             return None;
@@ -723,7 +752,7 @@ impl PrimitiveEquations {
         let nk = self.levels();
         let size = lnps_grid.len();
         let moist = self.moisture.is_some();
-        let results = self.map_grid_columns(time, lnps_grid, u, v, t, q, |col| {
+        let results = self.map_grid_columns(time, lnps_grid, u, v, t, q, cloud, |col| {
             let mut o = [vec![0.0; nk], vec![0.0; nk], vec![0.0; nk], vec![0.0; nk]];
             let mut ex = SurfaceExchange::default();
             let [du, dv, dt, dq] = &mut o;
@@ -981,7 +1010,10 @@ impl PrimitiveEquations {
             } else {
                 Vec::new()
             };
-            self.column_tendencies(time, &lg, &us, &vs, &ts, &qs)
+            let cs: Vec<Vec<&[f64]>> = (0..s.cloud.len())
+                .map(|w| lv.iter().map(|l| l.qc[w].as_slice()).collect())
+                .collect();
+            self.column_tendencies(time, &lg, &us, &vs, &ts, &qs, &cs)
         } else {
             None
         };
@@ -1499,12 +1531,17 @@ impl PrimitiveEquations {
     /// (W), for the current state; zero without forcing.
     pub fn forcing_power(&self) -> f64 {
         let nk = self.levels();
-        let (lg, uc, vc, tg, qg) = self.grid_columns_now();
+        let (lg, uc, vc, tg, qg, cg) = self.grid_columns_now();
         let us: Vec<&[f64]> = uc.iter().map(|x| x.as_slice()).collect();
         let vs: Vec<&[f64]> = vc.iter().map(|x| x.as_slice()).collect();
         let ts: Vec<&[f64]> = tg.iter().map(|x| x.as_slice()).collect();
         let qs: Vec<&[f64]> = qg.iter().map(|x| x.as_slice()).collect();
-        let Some(([du, dv, dt, dq], _)) = self.column_tendencies(self.t, &lg, &us, &vs, &ts, &qs)
+        let cs: Vec<Vec<&[f64]>> = cg
+            .iter()
+            .map(|c| c.iter().map(|x| x.as_slice()).collect())
+            .collect();
+        let Some(([du, dv, dt, dq], _)) =
+            self.column_tendencies(self.t, &lg, &us, &vs, &ts, &qs, &cs)
         else {
             return 0.0;
         };
