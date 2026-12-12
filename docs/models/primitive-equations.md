@@ -84,6 +84,18 @@ time. `forcing_power()` returns
 forcing changes total energy, so a coupled run can close its budget.
 `map_columns` evaluates any per-column diagnostic on the current state.
 
+## Surface coupling
+A surface model sets one `SurfaceColumn` per grid column before each
+step (`set_surface`: skin temperature, surface humidity, roughness,
+albedo, emissivity) and reads `surface_exchange()` after it: sensible
+heat, evaporation, stress, their derivatives with respect to the skin
+state, SW/LW up and down at the surface, rain and snow, all as RK4
+stage-weighted means over the step, so they are exactly what the
+atmosphere received. `add_surface_correction` passes back the flux
+change of an implicit skin solve, applied once in the next step. The
+turbulent fluxes come from `surface_layer::SurfaceLayer`
+(`docs/models/surface-layer.md`); several forcings can be stacked.
+
 ## Radiation
 `radiative_heating::RadiativeHeating` runs the column radiation of
 `worldsim-radiation` (see `docs/models/radiative-transfer.md`) in every
@@ -144,9 +156,9 @@ needs higher resolution than CI allows and is left as an offline check.
   25 mm, is ignored, as in most hydrostatic models). Spectral truncation
   of q can produce small negative values near sharp gradients.
 - Radiation is wired, but its gas optics are grey until the radiation
-  crate's real gas optics land (same interface). The surface skin
-  temperature is prescribed: no surface energy budget, ocean coupling,
-  surface fluxes of heat, moisture or momentum, or boundary layer yet.
+  crate's real gas optics land (same interface). Surface fluxes are
+  wired; the surface energy budget lives in the surface model, and there
+  is no boundary-layer mixing above the lowest layer yet.
 - Pure σ levels (no hybrid σ–p); explicit RK4, so Δt is limited by the
   Lamb wave (~200 s at T42); a semi-implicit scheme is the usual remedy.
 - No horizontal diffusion: long turbulent runs need a scale-selective

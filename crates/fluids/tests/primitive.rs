@@ -3,7 +3,7 @@
 use std::f64::consts::PI;
 use worldsim_fluids::primitive::{
     saturation_adjustment, ColumnForcing, ColumnState, ColumnTendency, DryAir, HeldSuarez,
-    Moisture, PrimitiveEquations,
+    Moisture, PrimitiveEquations, SurfaceExchange,
 };
 use worldsim_fluids::sphere::Planet;
 use worldsim_thermo::humid_air;
@@ -343,12 +343,20 @@ fn held_suarez_equilibrium_temperature_values() {
             q: &[0.0],
             cp: &[CP],
             gravity: G,
+            r_dry: R,
+            cp_dry: CP,
+            virtual_factor: 0.0,
+            cp_vapour_excess: 0.0,
+            height: &[0.0],
+            surface: None,
         };
+        let mut ex = SurfaceExchange::default();
         let mut out = ColumnTendency {
             du: &mut du,
             dv: &mut dv,
             dt: &mut dt,
             dq: &mut dq,
+            surface: &mut ex,
         };
         hs.tendencies(&col, &mut out);
         let c4 = lat.cos().powi(4);

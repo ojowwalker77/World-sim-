@@ -180,6 +180,114 @@ pub struct ColumnState<'a> {
     pub cp: &'a [f64],
     /// Gravitational acceleration, m s⁻².
     pub gravity: f64,
+    /// Dry-air gas constant R, J kg⁻¹ K⁻¹.
+    pub r_dry: f64,
+    /// Dry-air heat capacity c_p, J kg⁻¹ K⁻¹.
+    pub cp_dry: f64,
+    /// 1/ε − 1 (T_v = T(1 + (1/ε − 1)q)); zero for dry air.
+    pub virtual_factor: f64,
+    /// c_p,vap − c_p,dry, J kg⁻¹ K⁻¹; zero for dry air.
+    pub cp_vapour_excess: f64,
+    /// Height of each full level above the surface, (Φ_k − Φ_s)/g, m, from
+    /// the model's own hydrostatic relation with T_v.
+    pub height: &'a [f64],
+    /// The surface under the column, when the model is coupled to one
+    /// ([`PrimitiveEquations::set_surface`]).
+    pub surface: Option<&'a SurfaceColumn>,
+}
+
+/// Aerodynamic roughness of a surface.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Roughness {
+    /// Fixed roughness lengths for momentum, heat and moisture, m (land,
+    /// ice).
+    Fixed {
+        /// Momentum roughness length z₀ₘ, m.
+        z0m: f64,
+        /// Heat roughness length z₀ₕ, m.
+        z0h: f64,
+        /// Moisture roughness length z₀q, m.
+        z0q: f64,
+    },
+    /// Open water: roughness from the friction velocity (COARE 3.0,
+    /// Fairall et al. 2003), with the kinematic viscosity of the air at the
+    /// surface, m² s⁻¹.
+    Ocean {
+        /// Kinematic viscosity of air ν, m² s⁻¹.
+        air_kinematic_viscosity: f64,
+    },
+}
+
+/// State of the surface under one column, set by the surface model before
+/// each step (SI units).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SurfaceColumn {
+    /// Skin temperature T_s, K.
+    pub t_skin: f64,
+    /// Specific humidity of air in equilibrium with the surface, kg kg⁻¹
+    /// (saturation over water or ice at T_s and p_s, times any wetness or
+    /// salinity factor).
+    pub q_surface: f64,
+    /// Aerodynamic roughness.
+    pub roughness: Roughness,
+    /// Albedo for direct sunlight.
+    pub albedo_direct: f64,
+    /// Albedo for diffuse sunlight.
+    pub albedo_diffuse: f64,
+    /// Longwave emissivity.
+    pub emissivity: f64,
+}
+
+/// What passes between the atmosphere and the surface in one column. All
+/// fluxes are positive upward (from the surface into the atmosphere),
+/// W m⁻², kg m⁻² s⁻¹ or N m⁻². After a step they are means over the step
+/// with the RK4 stage weights, i.e. exactly what the atmosphere received.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct SurfaceExchange {
+    /// Sensible heat flux H, W m⁻².
+    pub sensible_heat: f64,
+    /// Water vapour flux E (evaporation), kg m⁻² s⁻¹.
+    pub evaporation: f64,
+    /// Surface stress on the atmosphere, eastward component, N m⁻² (the
+    /// atmosphere loses eastward momentum when positive).
+    pub stress_x: f64,
+    /// Surface stress, northward component, N m⁻².
+    pub stress_y: f64,
+    /// ∂H/∂T_s with the transfer coefficient held fixed, W m⁻² K⁻¹.
+    pub dsensible_dtskin: f64,
+    /// ∂E/∂q_surface with the transfer coefficient held fixed, kg m⁻² s⁻¹.
+    pub devaporation_dqsurface: f64,
+    /// Total energy the atmosphere gains from the turbulent fluxes, W m⁻²
+    /// (H plus the change of c_p,m T as vapour is added).
+    pub energy_into_atmosphere: f64,
+    /// Downward shortwave at the surface, W m⁻².
+    pub sw_down: f64,
+    /// Upward shortwave at the surface (reflected), W m⁻².
+    pub sw_up: f64,
+    /// Downward longwave at the surface, W m⁻².
+    pub lw_down: f64,
+    /// Upward longwave at the surface, W m⁻².
+    pub lw_up: f64,
+    /// Rain reaching the surface, kg m⁻² s⁻¹ (downward).
+    pub rain: f64,
+    /// Snow reaching the surface, kg m⁻² s⁻¹ (downward).
+    pub snow: f64,
+}
+
+impl SurfaceExchange {
+    fn axpy(&mut self, o: &SurfaceExchange, w: f64) {
+        self.sensible_heat += w * o.sensible_heat;
+        self.evaporation += w * o.evaporation;
+        self.stress_x += w * o.stress_x;
+        self.stress_y += w * o.stress_y;
+        self.dsensible_dtskin += w * o.dsensible_dtskin;
+        self.devaporation_dqsurface += w * o.devaporation_dqsurface;
+        self.energy_into_atmosphere += w * o.energy_into_atmosphere;
+        self.sw_down += w * o.sw_down;
+        self.sw_up += w * o.sw_up;
+        self.lw_down += w * o.lw_down;
+        self.lw_up += w * o.lw_up;
+    }
 }
 
 /// Tendencies a [`ColumnForcing`] adds, per level.
@@ -193,6 +301,8 @@ pub struct ColumnTendency<'a> {
     pub dt: &'a mut [f64],
     /// dq/dt, s⁻¹ (ignored for dry air).
     pub dq: &'a mut [f64],
+    /// Surface exchange this forcing contributes (fluxes it computes).
+    pub surface: &'a mut SurfaceExchange,
 }
 
 /// The Held & Suarez (Bull. Am. Meteorol. Soc. 75, 1825–1830 (1994))
@@ -291,7 +401,14 @@ pub struct PrimitiveEquations {
     phis: Vec<f64>,
     state: State,
     t: f64,
-    forcing: Option<Box<dyn ColumnForcing>>,
+    forcing: Vec<Box<dyn ColumnForcing>>,
+    /// Surface under each grid column, when coupled.
+    surface: Option<Vec<SurfaceColumn>>,
+    /// Step-mean surface exchange of the last step.
+    exchange: Vec<SurfaceExchange>,
+    /// Lagged corrections [ΔH (W m⁻²), ΔE (kg m⁻² s⁻¹)] applied in the next
+    /// step.
+    correction: Option<Vec<[f64; 2]>>,
     moisture: Option<Moisture>,
     /// Accumulated precipitation per grid point, kg m⁻².
     rain: Vec<f64>,
@@ -351,7 +468,10 @@ impl PrimitiveEquations {
                 lnps: zero,
             },
             t: 0.0,
-            forcing: None,
+            forcing: Vec::new(),
+            surface: None,
+            exchange: vec![SurfaceExchange::default(); size],
+            correction: None,
             moisture: None,
             rain: vec![0.0; size],
             latent: 0.0,
@@ -360,9 +480,40 @@ impl PrimitiveEquations {
 
     /// Adds column physics (forcing, friction, heating), evaluated inside
     /// every Runge–Kutta stage.
+    /// Several forcings add up, in the order given.
     pub fn with_forcing(mut self, forcing: impl ColumnForcing + 'static) -> Self {
-        self.forcing = Some(Box::new(forcing));
+        self.forcing.push(Box::new(forcing));
         self
+    }
+
+    /// Sets the surface under every grid column (grid order, latitude
+    /// major), used by forcings until changed. Call before each step when
+    /// coupled to a surface model.
+    pub fn set_surface(&mut self, surface: Vec<SurfaceColumn>) {
+        assert_eq!(
+            surface.len(),
+            self.exchange.len(),
+            "one surface per grid column"
+        );
+        self.surface = Some(surface);
+    }
+
+    /// Step-mean surface exchange of the last step, per grid column.
+    pub fn surface_exchange(&self) -> &[SurfaceExchange] {
+        &self.exchange
+    }
+
+    /// Flux corrections [ΔH (W m⁻²), ΔE (kg m⁻² s⁻¹)] per grid column, from
+    /// a surface model that solved its skin implicitly: the atmosphere
+    /// receives them in the lowest layer during the next step (in addition
+    /// to the fluxes it computes), so the exchange balances exactly.
+    pub fn add_surface_correction(&mut self, correction: Vec<[f64; 2]>) {
+        assert_eq!(
+            correction.len(),
+            self.exchange.len(),
+            "one correction per grid column"
+        );
+        self.correction = Some(correction);
     }
 
     /// Carries water vapour (initially q = 0; see
@@ -419,7 +570,8 @@ impl PrimitiveEquations {
         let nk = self.levels();
         let nlon = self.sht.nlon();
         let sigma = self.full_levels();
-        let (_, dcp) = self.moist_factors();
+        let (virt, dcp) = self.moist_factors();
+        let r = self.gas.r;
         (0..lnps_grid.len())
             .into_par_iter()
             .map(|i| {
@@ -432,6 +584,16 @@ impl PrimitiveEquations {
                     .map(|k| if q.is_empty() { 0.0 } else { q[k][i] })
                     .collect();
                 let cp: Vec<f64> = cq.iter().map(|x| self.gas.cp * (1.0 + dcp * x)).collect();
+                // Heights from the Simmons–Burridge hydrostatic relation.
+                let mut height = vec![0.0; nk];
+                let mut below = 0.0;
+                for k in (0..nk).rev() {
+                    let rtv = r * ct[k] * (1.0 + virt * cq[k]);
+                    height[k] = (below + self.alpha[k] * rtv) / self.planet.g;
+                    if k > 0 {
+                        below += rtv * self.logr[k];
+                    }
+                }
                 f(&ColumnState {
                     time,
                     lat: mu.asin(),
@@ -445,6 +607,12 @@ impl PrimitiveEquations {
                     q: &cq,
                     cp: &cp,
                     gravity: self.planet.g,
+                    r_dry: r,
+                    cp_dry: self.gas.cp,
+                    virtual_factor: virt,
+                    cp_vapour_excess: self.gas.cp * dcp,
+                    height: &height,
+                    surface: self.surface.as_ref().map(|s| &s[i]),
                 })
             })
             .collect()
@@ -500,16 +668,48 @@ impl PrimitiveEquations {
         v: &[&[f64]],
         t: &[&[f64]],
         q: &[&[f64]],
-    ) -> Option<[Vec<Vec<f64>>; 4]> {
-        let forcing = self.forcing.as_ref()?;
+    ) -> Option<([Vec<Vec<f64>>; 4], Vec<SurfaceExchange>)> {
+        if self.forcing.is_empty() && self.correction.is_none() {
+            return None;
+        }
         let nk = self.levels();
         let size = lnps_grid.len();
-        let cols = self.map_grid_columns(time, lnps_grid, u, v, t, q, |col| {
+        let moist = self.moisture.is_some();
+        let results = self.map_grid_columns(time, lnps_grid, u, v, t, q, |col| {
             let mut o = [vec![0.0; nk], vec![0.0; nk], vec![0.0; nk], vec![0.0; nk]];
+            let mut ex = SurfaceExchange::default();
             let [du, dv, dt, dq] = &mut o;
-            forcing.tendencies(col, &mut ColumnTendency { du, dv, dt, dq });
-            o
+            for forcing in &self.forcing {
+                forcing.tendencies(
+                    col,
+                    &mut ColumnTendency {
+                        du,
+                        dv,
+                        dt,
+                        dq,
+                        surface: &mut ex,
+                    },
+                );
+            }
+            (o, ex)
         });
+        let mut cols = Vec::with_capacity(size);
+        let mut exchange = Vec::with_capacity(size);
+        for (i, (mut o, ex)) in results.into_iter().enumerate() {
+            if let Some(c) = &self.correction {
+                // Lowest layer: dT = g ΔH/(c_p,m Δp), dq = g ΔE/Δp.
+                let k = nk - 1;
+                let dp = self.dsig[k] * lnps_grid[i].exp();
+                let qk = if moist { q[k][i] } else { 0.0 };
+                let cpm = self.gas.cp * (1.0 + self.moist_factors().1 * qk);
+                o[2][k] += self.planet.g * c[i][0] / (cpm * dp);
+                if moist {
+                    o[3][k] += self.planet.g * c[i][1] / dp;
+                }
+            }
+            cols.push(o);
+            exchange.push(ex);
+        }
         let mut out = [
             vec![vec![0.0; size]; nk],
             vec![vec![0.0; size]; nk],
@@ -523,7 +723,7 @@ impl PrimitiveEquations {
                 }
             }
         }
-        Some(out)
+        Some((out, exchange))
     }
 
     /// Equally spaced σ half levels for `k` layers.
@@ -605,7 +805,7 @@ impl PrimitiveEquations {
     }
 
     /// Tendency of a state.
-    fn tendency(&self, s: &State, time: f64) -> State {
+    fn tendency(&self, s: &State, time: f64) -> (State, Option<Vec<SurfaceExchange>>) {
         let sht = &self.sht;
         let a = self.planet.radius;
         let (r, kappa) = (self.gas.r, self.gas.kappa());
@@ -719,7 +919,7 @@ impl PrimitiveEquations {
             }
             x / (2.0 * self.dsig[k])
         };
-        let forced = if self.forcing.is_some() {
+        let forced_all = if !self.forcing.is_empty() || self.correction.is_some() {
             let lg = sht.synthesis(&s.lnps);
             let us: Vec<&[f64]> = lv.iter().map(|l| l.u.as_slice()).collect();
             let vs: Vec<&[f64]> = lv.iter().map(|l| l.v.as_slice()).collect();
@@ -733,6 +933,7 @@ impl PrimitiveEquations {
         } else {
             None
         };
+        let forced = forced_all.as_ref().map(|(f, _)| f);
         #[allow(clippy::type_complexity)]
         let out: Vec<(Vec<C64>, Vec<C64>, Vec<C64>, Vec<C64>)> = (0..nk)
             .into_par_iter()
@@ -760,7 +961,7 @@ impl PrimitiveEquations {
                     }
                     tsrc[q] = l.temp[q] * l.delta[q] - vadv(2, k, q)
                         + kappa * l.tv[q] * wp / (1.0 + dcp * l.q[q]);
-                    if let Some([fdu, fdv, fdt, _]) = &forced {
+                    if let Some([fdu, fdv, fdt, _]) = forced {
                         // Forcing tendencies of u, v times cos φ for U, V.
                         let c = one_minus_mu2[q].sqrt();
                         fu[q] += fdu[k][q] * c;
@@ -786,7 +987,7 @@ impl PrimitiveEquations {
                     let qv: Vec<f64> = (0..size).map(|q| l.v[q] * l.q[q]).collect();
                     let qsrc: Vec<f64> = (0..size)
                         .map(|q| {
-                            let f = forced.as_ref().map_or(0.0, |[.., fdq]| fdq[k][q]);
+                            let f = forced.map_or(0.0, |[.., fdq]| fdq[k][q]);
                             l.q[q] * l.delta[q] - vadv(3, k, q) + f
                         })
                         .collect();
@@ -811,13 +1012,16 @@ impl PrimitiveEquations {
                 q.push(w);
             }
         }
-        State {
-            zeta,
-            delta,
-            temp,
-            q,
-            lnps: sht.analysis(&dlnps),
-        }
+        (
+            State {
+                zeta,
+                delta,
+                temp,
+                q,
+                lnps: sht.analysis(&dlnps),
+            },
+            forced_all.map(|(_, e)| e),
+        )
     }
 
     /// One classical RK4 step.
@@ -825,18 +1029,36 @@ impl PrimitiveEquations {
         let h = dt.value;
         let s0 = self.state.clone();
         let t0 = self.t;
-        let k1 = self.tendency(&s0, t0);
-        let k2 = self.tendency(&s0.axpy(&k1, 0.5 * h), t0 + 0.5 * h);
-        let k3 = self.tendency(&s0.axpy(&k2, 0.5 * h), t0 + 0.5 * h);
-        let k4 = self.tendency(&s0.axpy(&k3, h), t0 + h);
+        let (k1, e1) = self.tendency(&s0, t0);
+        let (k2, e2) = self.tendency(&s0.axpy(&k1, 0.5 * h), t0 + 0.5 * h);
+        let (k3, e3) = self.tendency(&s0.axpy(&k2, 0.5 * h), t0 + 0.5 * h);
+        let (k4, e4) = self.tendency(&s0.axpy(&k3, h), t0 + h);
         self.state = s0
             .axpy(&k1, h / 6.0)
             .axpy(&k2, h / 3.0)
             .axpy(&k3, h / 3.0)
             .axpy(&k4, h / 6.0);
         self.t += h;
+        // Step-mean exchange with the RK4 weights: exactly what the
+        // atmosphere received.
+        for x in self.exchange.iter_mut() {
+            *x = SurfaceExchange::default();
+        }
+        for (e, w) in [
+            (e1, 1.0 / 6.0),
+            (e2, 1.0 / 3.0),
+            (e3, 1.0 / 3.0),
+            (e4, 1.0 / 6.0),
+        ] {
+            if let Some(e) = e {
+                for (x, y) in self.exchange.iter_mut().zip(&e) {
+                    x.axpy(y, w);
+                }
+            }
+        }
+        self.correction = None;
         if self.moisture.is_some_and(|m| m.condensation) {
-            self.condense();
+            self.condense(h);
         }
     }
 
@@ -844,7 +1066,7 @@ impl PrimitiveEquations {
     /// (p = σ p_s), condensate rained out at once. The increments of T and
     /// q are added to the spectral state; the rain and the energy change
     /// are accumulated.
-    fn condense(&mut self) {
+    fn condense(&mut self, h: f64) {
         let m = self.moisture.expect("moist model");
         let cpd = self.gas.cp;
         let ps = self.surface_pressure();
@@ -882,7 +1104,15 @@ impl PrimitiveEquations {
             }
             let w = self.dsig[k] / g;
             for i in 0..ps.len() {
-                self.rain[i] -= dq[i] * ps[i] * w;
+                let fall = -dq[i] * ps[i] * w;
+                self.rain[i] += fall;
+                // Condensate phase from the adjusted temperature (ice below
+                // the triple point, as in saturation_adjustment).
+                if t_old[k][i] + dt[i] < TRIPLE_POINT_TEMPERATURE {
+                    self.exchange[i].snow += fall / h;
+                } else {
+                    self.exchange[i].rain += fall / h;
+                }
                 // Change of c_p,m T (the energy of mass_and_energy).
                 let (t0, q0) = (t_old[k][i], q_old[k][i]);
                 let d = m.cp_vapour / cpd - 1.0;
@@ -1015,7 +1245,8 @@ impl PrimitiveEquations {
         let vs: Vec<&[f64]> = vc.iter().map(|x| x.as_slice()).collect();
         let ts: Vec<&[f64]> = tg.iter().map(|x| x.as_slice()).collect();
         let qs: Vec<&[f64]> = qg.iter().map(|x| x.as_slice()).collect();
-        let Some([du, dv, dt, dq]) = self.column_tendencies(self.t, &lg, &us, &vs, &ts, &qs) else {
+        let Some(([du, dv, dt, dq], _)) = self.column_tendencies(self.t, &lg, &us, &vs, &ts, &qs)
+        else {
             return 0.0;
         };
         let (_, dcp) = self.moist_factors();
