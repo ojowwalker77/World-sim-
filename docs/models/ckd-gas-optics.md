@@ -50,6 +50,8 @@ points instead of the 7.2 million of the line-by-line reference
   (`calc_optical_depth_ckd_model`, `calc_planck_function`) and
   `radiation_ecckd_gas.F90`, same commit; the 1.66 diffusivity of the
   ecCKD training from ecCKD `src/ecckd/constants.h` (github.com/ecmwf-ifs/ecckd).
+- U.S. Standard Atmosphere 1976 with AFGL constituents: Anderson et al.,
+  AFGL-TR-86-0110 (1986), vendored from LBLRTM's tables (`afgl`).
 - Training and evaluation data: CKDMIP, Hogan & Matricardi, Geosci. Model
   Dev. 13, 6501 (2020), doi:10.5194/gmd-13-6501-2020. The ECMWF ecCKD page
   (confluence.ecmwf.int/x/XwU0Dw, read 2026-12-12) states the climate
@@ -88,6 +90,21 @@ calls per column.
 | τ ∝ amount; per-point call = all-points call | exact | 10⁻¹⁴ | pass |
 | Σ Bᵢ(T) = πB integrated over 0–3260 cm⁻¹ | Planck's law, CODATA 2022 | 10⁻³ | pass |
 | M_H₂O from HITRAN isotopologues | 18.0153 g mol⁻¹ | 2·10⁻⁷ | pass |
+| Column interface (`CkdLongwave`): optical depths and half-level sources; fluxes through `ColumnRadiation` | the direct calculation | 10⁻¹² (τ), exact (B); 0.5 W m⁻² (solver's layer-temperature source; measured 0.24) | pass |
+| Present-day fluxes, 50 Evaluation-1 profiles, one angle (diffusivity 1.66) | CKDMIP LBLRTM single-angle fluxes (training set) | OLR rms 0.3, max 1.0; surface down rms 0.8, max 2.5 W m⁻²; heating rms 0.4 (p ≥ 100 hPa), 0.15 K d⁻¹ (0.02–100 hPa) | pass (OLR rms 0.14, max 0.45; surface rms 0.42, max 1.28; 0.22 and 0.062 K d⁻¹) |
+| Forcing, 50 profiles: CO₂ 280→560 and 180→2240 ppm, CH₄ 350→3500 ppb, N₂O 190→540 ppb, CFC-11, CFC-12 present-day | CKDMIP LBLRTM single-angle | TOA rms 0.15, 0.4, 0.15, 0.06, 0.01, 0.01 W m⁻²; surface rms 0.5, 0.5, 0.15, 0.1, 0.02, 0.02 | pass (TOA 0.074, 0.21, 0.074, 0.027, 0.004, 0.003) |
+| Downward fluxes, 50 independent Evaluation-2 profiles, 4 Gauss angles, present / CO₂ 560, 2240 / CH₄ 3500 | CKDMIP LBLRTM 4-angle downward fluxes | surface rms 1.2, max 4; all levels rms 0.6, max 12 W m⁻² | pass (present: 0.77, 2.6; 0.37, 9.0) |
+| U.S. Standard 1976 (AFGL, CO₂ 330 ppm): OLR, surface down, 2×CO₂ forcing at top, 11 km and surface | our line-by-line reference (`lbl_longwave`, one angle) | 1.0, 1.5; 0.15, 0.15, 0.4 W m⁻² | pass (OLR 259.62 vs 259.22; forcing 2.79 vs 2.74, 5.19 vs 5.22, 2.65 vs 2.85) |
+
+The largest Evaluation-2 errors (9 W m⁻² in the downward flux at two
+half levels) sit below layers where the water-vapour mole fraction jumps
+by two to three orders of magnitude, where the correlated-k assumption
+(the same spectral ordering in every layer) is weakest.
+
+For context, the 2×CO₂ forcings above are instantaneous and clear-sky for
+one profile. The often-quoted 3.7 W m⁻² (Myhre et al., Geophys. Res. Lett.
+25, 2715 (1998): ΔF = 5.35 ln(C/C₀)) is a global, all-sky,
+stratosphere-adjusted value and is not directly comparable.
 
 ## Known limitations
 - The model inherits the spectroscopy of its training data (LBLRTM 12.8, AER
