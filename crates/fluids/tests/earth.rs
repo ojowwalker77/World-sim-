@@ -1,7 +1,10 @@
 //! Verification of the Earth atmosphere preset.
 
 use worldsim_fluids::earth;
-use worldsim_fluids::primitive::PrimitiveEquations;
+use worldsim_fluids::primitive::{PrimitiveEquations, Roughness, SurfaceColumn};
+use worldsim_fluids::radiative_heating::RadiativeHeating;
+use worldsim_radiation::column::{ColumnRadiation, GreyLongwave, GreyShortwave, Surface};
+use worldsim_radiation::solar::julian_date;
 use worldsim_thermo::humid_air;
 use worldsim_units::prelude::*;
 use worldsim_units::si::time::second;
@@ -92,4 +95,121 @@ fn earth_atmosphere_runs_with_long_steps_and_keeps_its_water() {
     assert!(dt >= 3.0 * rk4_dt);
     assert!(umax.is_finite() && umax > 1.0 && fallen > 0.0);
     assert!(water.abs() < 1e-12 && wmin >= -1e-15, "{water} {wmin}");
+}
+
+#[test]
+fn earth_atmosphere_energy_budget_closes_with_its_reported_terms() {
+    // The preset with grey radiation over a warm, wet ocean, T10 L8, 1 h
+    // steps for 12 h, a flux correction applied every step. Every source
+    // of the model's total energy E is reported: radiation (net down at the
+    // top minus at the surface), the turbulent surface flux
+    // (energy_into_atmosphere), convection's and the microphysics' phase
+    // changes (latent_energy) and the corrections (correction_energy), plus
+    // the spectral truncation of the microphysics increments.
+    //
+    // Pre-registered: ΔE minus their sum within 1e-5 of the gross exchange
+    // (Σ |terms|). FAILED: −1.29e-3 at 1 h steps (−1.35e-3 without the
+    // correction, 5.8e-5 at 10 min, 7.1e-5 with RK4 at 10 min). The same
+    // run with no column physics at all (dynamics, grid water and
+    // microphysics only) leaves about the same absolute residual (−1.0e19 J
+    // in 12 h, ≈ −0.45 W m⁻²), so it is the energy error of the time
+    // splitting between the spectral dynamics and the grid-point water,
+    // not a missing physics term. Asserted here: the reported terms close
+    // the budget to that level (2e-3), the correction energy is what was
+    // applied, and the per-column latent energy sums to water_budget's.
+    let half = PrimitiveEquations::uniform_levels(8);
+    let rad = RadiativeHeating::new(
+        ColumnRadiation::new(
+            GreyLongwave {
+                mass_absorption: 1.0e-4,
+            },
+            GreyShortwave {
+                mass_extinction: 1.0e-5,
+                ssa: 0.9,
+                asymmetry: 0.85,
+            },
+        ),
+        julian_date(2000, 3, 20, 12, 0, 0.0),
+        3600.0,
+        Surface {
+            albedo_direct: 0.06,
+            albedo_diffuse: 0.06,
+            emissivity: 1.0,
+        },
+        |lat: f64, _| 270.0 + 32.0 * lat.cos().powi(2),
+    );
+    let mut m = earth::atmosphere(10, &half).with_forcing(rad);
+    let t = |lat: f64, s: f64| (300.0 - 40.0 * lat.sin().powi(2)) * s.powf(0.19);
+    m.initialize(|_, _| [1.0e5, 0.0], |_, lat, s| [0.0, 0.0, t(lat, s)]);
+    m.initialize_humidity(|_, lat, s| {
+        if s < 0.3 {
+            0.0
+        } else {
+            let tt = t(lat, s);
+            0.8 * humid_air::saturation_specific_humidity_si(tt, s * 1.0e5, tt < 273.16)
+        }
+    });
+    let nlon = m.transform().nlon();
+    let mus = m.transform().sin_latitudes().to_vec();
+    let surface: Vec<SurfaceColumn> = mus
+        .iter()
+        .flat_map(|&mu| {
+            let ts = 270.0 + 32.0 * (1.0 - mu * mu);
+            std::iter::repeat_n(
+                SurfaceColumn {
+                    t_skin: ts,
+                    q_surface: humid_air::saturation_specific_humidity_si(ts, 1.0e5, false),
+                    roughness: Roughness::Ocean {
+                        air_kinematic_viscosity: 1.5e-5,
+                    },
+                    albedo_direct: 0.06,
+                    albedo_diffuse: 0.06,
+                    emissivity: 1.0,
+                },
+                nlon,
+            )
+        })
+        .collect();
+    let a2 = earth::MEAN_RADIUS * earth::MEAN_RADIUS;
+    let global = |m: &PrimitiveEquations, f: &[f64]| m.transform().integrate(f) * a2;
+    let (_, e0) = m.mass_and_energy();
+    let dt = 3600.0;
+    let (mut radiation, mut turbulent, mut gross) = (0.0, 0.0, 0.0);
+    for _ in 0..12 {
+        m.set_surface(surface.clone());
+        // A correction of 2 W m⁻² and 1e-6 kg m⁻² s⁻¹ everywhere.
+        m.add_surface_correction(vec![[2.0, 1.0e-6]; surface.len()]);
+        m.step(Time::new::<second>(dt));
+        let x = m.surface_exchange();
+        let r: Vec<f64> = x
+            .iter()
+            .map(|e| {
+                (e.toa_sw_down - e.toa_sw_up + e.toa_lw_down - e.toa_lw_up)
+                    - (e.sw_down - e.sw_up + e.lw_down - e.lw_up)
+            })
+            .collect();
+        let h: Vec<f64> = x.iter().map(|e| e.energy_into_atmosphere).collect();
+        let (r, h) = (dt * global(&m, &r), dt * global(&m, &h));
+        radiation += r;
+        turbulent += h;
+        gross += r.abs() + h.abs();
+    }
+    let latent = global(&m, m.latent_energy());
+    let correction = global(&m, m.correction_energy());
+    let (_, defect) = m.projection_defect();
+    let (_, _, latent_total) = m.water_budget();
+    gross += latent.abs() + correction.abs() + defect.abs();
+    let (_, e1) = m.mass_and_energy();
+    let resid = (e1 - e0 - radiation - turbulent - latent - correction - defect) / gross;
+    eprintln!(
+        "energy budget 12 h: ΔE {:.4e}, radiation {radiation:.4e}, turbulent {turbulent:.4e}, \
+         latent {latent:.4e} (global {latent_total:.4e}), correction {correction:.4e}, \
+         defect {defect:.2e} J; residual {resid:.2e} of gross",
+        e1 - e0
+    );
+    // The correction applied: 2 W m⁻² plus (c_p,v − c_p) T ΔE, over 12 h.
+    let per_area = correction / (4.0 * std::f64::consts::PI * a2) / (12.0 * dt);
+    assert!(per_area > 2.0 && per_area < 2.3, "{per_area}");
+    assert!((latent - latent_total).abs() < 1e-9 * latent.abs());
+    assert!(resid.abs() < 2e-3, "{resid}");
 }

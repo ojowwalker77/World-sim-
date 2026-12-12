@@ -301,10 +301,15 @@ impl BettsMiller {
 impl ColumnForcing for BettsMiller {
     fn tendencies(&self, col: &ColumnState, out: &mut ColumnTendency) {
         let (dt, dq, rain) = self.column(col);
+        let mut heating = 0.0;
         for k in 0..dt.len() {
             out.dt[k] += dt[k];
             out.dq[k] += dq[k];
+            let dp = (col.sigma_half[k + 1] - col.sigma_half[k]) * col.ps;
+            heating +=
+                (col.cp[k] * dt[k] + col.cp_vapour_excess * col.t[k] * dq[k]) * dp / col.gravity;
         }
+        out.surface.latent_heating += heating;
         if col.t[col.t.len() - 1] < TRIPLE_POINT_TEMPERATURE {
             out.surface.snow += rain;
         } else {
