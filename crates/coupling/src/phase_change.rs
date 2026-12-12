@@ -43,6 +43,7 @@
 use worldsim_thermo::iapws95::WATER;
 use worldsim_thermo::ice::ice_ih;
 use worldsim_thermo::phase::ice_liquid_equilibrium;
+use worldsim_thermo::transport::{ice_ih_thermal_conductivity_si, thermal_conductivity_si};
 use worldsim_thermo::ThermoError;
 use worldsim_units::prelude::*;
 use worldsim_units::si::{
@@ -151,45 +152,23 @@ impl PhaseChangeMaterial for ConstantProperties {
 /// enthalpies use the IAPWS reference state (liquid triple point), so
 /// their difference at T_m is the enthalpy of fusion.
 ///
-/// Thermal conductivities are not yet in `worldsim-thermo`:
+/// Thermal conductivities from `worldsim_thermo::transport`:
 /// - ice Ih: k = 612 W m⁻¹ / T (Carnahan, Wolfenbarger, Jordan & Hesse,
-///   "New insights into temperature-dependent ice properties and their
-///   effect on ice shell convection for icy ocean worlds",
-///   arXiv:2011.12502, Supporting Information eq. 1d; fit to the compiled
-///   data set of Wolfenbarger et al., Data in Brief 36 (2021) 107079,
-///   30–273 K, deviations mostly within 10 %);
-/// - liquid: 0.555 656 W m⁻¹ K⁻¹, the IAPWS R15-11 (Huber et al., J. Phys.
-///   Chem. Ref. Data 41 (2012) 033102) value at the melting point at
-///   101 325 Pa, as computed by CoolProp 8.1.0 (whose R15-11 matches the
-///   release's check values to 9 digits), held constant over the
-///   0–4 °C liquid range used here (R15-11 rises 1.4 % to 4 °C).
-///
-/// Both will be replaced by `worldsim_thermo::transport` when it lands.
+///   Earth Planet. Sci. Lett. 563 (2021) 116886, fit to the compiled data
+///   of Wolfenbarger et al., 30–273 K);
+/// - liquid: IAPWS R15-11 (Huber et al., J. Phys. Chem. Ref. Data 41
+///   (2012) 033102) at the IAPWS-95 liquid density, with the critical
+///   enhancement (negligible here).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct IceWater {
     p: f64,
     t_melt: f64,
 }
 
-/// Liquid-water conductivity at the 101 325 Pa melting point (IAPWS
-/// R15-11 via CoolProp 8.1.0), W m⁻¹ K⁻¹. See [`IceWater`].
-pub const WATER_CONDUCTIVITY_AT_MELTING_1ATM: f64 = 0.555_656;
-
-/// Coefficient of the ice Ih conductivity fit k = A/T (Carnahan et al.,
-/// arXiv:2011.12502, SI eq. 1d), W m⁻¹.
-pub const ICE_CONDUCTIVITY_COEFFICIENT: f64 = 612.0;
-
 impl IceWater {
-    /// Ice and water at `pressure`. The liquid conductivity constant is
-    /// for 101 325 Pa; other pressures are refused until the R15-11
-    /// implementation lands in `worldsim-thermo`.
+    /// Ice and water at `pressure`.
     pub fn new(pressure: Pressure) -> Result<Self, ThermoError> {
         let p = pressure.get::<pascal>();
-        if (p - 101_325.0).abs() > 1e-6 {
-            return Err(ThermoError::InvalidInput(
-                "IceWater liquid conductivity is only tabulated at 101 325 Pa",
-            ));
-        }
         let eq = ice_liquid_equilibrium(pressure)?;
         Ok(Self {
             p,
@@ -242,10 +221,11 @@ impl PhaseChangeMaterial for IceWater {
         self.liquid(t).density().get::<kilogram_per_cubic_meter>()
     }
     fn solid_conductivity(&self, t: f64) -> f64 {
-        ICE_CONDUCTIVITY_COEFFICIENT / t
+        ice_ih_thermal_conductivity_si(t.min(self.t_melt))
     }
-    fn liquid_conductivity(&self, _t: f64) -> f64 {
-        WATER_CONDUCTIVITY_AT_MELTING_1ATM
+    fn liquid_conductivity(&self, t: f64) -> f64 {
+        let rho = self.liquid_density(t);
+        thermal_conductivity_si(t, rho, true)
     }
 }
 

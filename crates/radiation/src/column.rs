@@ -1,0 +1,392 @@
+//! Radiative heating of one atmospheric column: the interface used by the
+//! atmosphere core.
+//!
+//! A column has K layers between K+1 half levels, numbered from the top
+//! (k = 0) down; half level k is the top of layer k. The driver
+//! ([`ColumnRadiation::compute`]) sums shortwave and longwave fluxes over the
+//! spectral points of an optics model and returns the heating rate of each
+//! layer from flux convergence,
+//!
+//! ```text
+//! (∂T/∂t)_k = (g / c_p,k) (F_net,k+1 − F_net,k) / (p_k+1 − p_k),   F_net = F↑ − F↓,
+//! ```
+//!
+//! which is exactly the energy a hydrostatic layer of mass (p_k+1 − p_k)/g
+//! per unit area gains: Σ_k c_p,k (∂T/∂t)_k Δp_k / g = F_net(surface) −
+//! F_net(top) to rounding.
+//!
+//! Model card: `docs/models/radiative-transfer.md`.
+
+use crate::longwave::{fluxes_no_scattering, AngularQuadrature};
+use crate::shortwave::{adding, delta_scale, layer_response, LayerResponse};
+
+/// State of one column, SI units, top to bottom.
+#[derive(Debug, Clone, Copy)]
+pub struct Column<'a> {
+    /// Pressure at half levels, Pa (K+1, increasing downward).
+    pub p_half: &'a [f64],
+    /// Layer temperatures, K (K).
+    pub t_layer: &'a [f64],
+    /// Half-level temperatures, K (K+1); `None` interpolates in ln p
+    /// between layer midpoints, with the surface temperature at the bottom.
+    pub t_half: Option<&'a [f64]>,
+    /// Surface skin temperature, K.
+    pub t_surface: f64,
+    /// Specific heat at constant pressure of each layer, J kg⁻¹ K⁻¹ (K).
+    pub cp: &'a [f64],
+    /// Gravitational acceleration, m s⁻².
+    pub gravity: f64,
+    /// Specific humidity, kg kg⁻¹ (K).
+    pub q_vapour: &'a [f64],
+    /// Well-mixed and profile gases.
+    pub gases: Gases<'a>,
+    /// Surface radiative properties.
+    pub surface: Surface,
+    /// Cosine of the solar zenith angle (≤ 0: no sunlight).
+    pub cos_zenith: f64,
+    /// Solar flux at the top of the atmosphere normal to the beam, W m⁻²
+    /// (multiply by the sunlit fraction when time-averaging).
+    pub toa_solar_flux: f64,
+}
+
+/// Gas amounts as volume (mole) mixing ratios in dry air, mol mol⁻¹.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Gases<'a> {
+    /// CO₂, constant through the column.
+    pub co2: f64,
+    /// CH₄, constant through the column.
+    pub ch4: f64,
+    /// N₂O, constant through the column.
+    pub n2o: f64,
+    /// O₃ per layer (K), or empty for none.
+    pub o3: &'a [f64],
+}
+
+/// Broadband surface radiative properties.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Surface {
+    /// Albedo for the direct solar beam.
+    pub albedo_direct: f64,
+    /// Albedo for diffuse sunlight.
+    pub albedo_diffuse: f64,
+    /// Thermal emissivity (1 − Lambertian thermal reflectance).
+    pub emissivity: f64,
+}
+
+/// Longwave optical properties, one spectral point at a time.
+pub trait LongwaveOptics: Send + Sync {
+    /// Number of spectral points (bands × g-points).
+    fn n_points(&self) -> usize;
+    /// For point `i`, fills `tau` (K) with layer absorption optical depths,
+    /// `b_layer` (K) with the band Planck radiance of the layer temperatures
+    /// and `b_half` (K+1) with that of the half-level temperatures,
+    /// W m⁻² sr⁻¹; returns the surface Planck radiance.
+    fn point(
+        &self,
+        col: &Column,
+        t_half: &[f64],
+        i: usize,
+        tau: &mut [f64],
+        b_layer: &mut [f64],
+        b_half: &mut [f64],
+    ) -> f64;
+}
+
+/// Shortwave optical properties, one spectral point at a time.
+pub trait ShortwaveOptics: Send + Sync {
+    /// Number of spectral points.
+    fn n_points(&self) -> usize;
+    /// Fills extinction optical depth `tau`, single-scattering albedo `ssa`
+    /// and asymmetry parameter `asym` (each K) for point `i`; returns the
+    /// fraction of the top-of-atmosphere solar flux in this point (the
+    /// fractions sum to 1).
+    fn point(
+        &self,
+        col: &Column,
+        i: usize,
+        tau: &mut [f64],
+        ssa: &mut [f64],
+        asym: &mut [f64],
+    ) -> f64;
+}
+
+/// Fluxes and heating rates of one column.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ColumnOutput {
+    /// Shortwave heating rate, K s⁻¹ (K).
+    pub dtdt_sw: Vec<f64>,
+    /// Longwave heating rate, K s⁻¹ (K).
+    pub dtdt_lw: Vec<f64>,
+    /// Upward shortwave flux at half levels, W m⁻² (K+1).
+    pub sw_up: Vec<f64>,
+    /// Downward shortwave flux (direct + diffuse), W m⁻² (K+1).
+    pub sw_down: Vec<f64>,
+    /// Downward direct-beam shortwave flux, W m⁻² (K+1).
+    pub sw_down_direct: Vec<f64>,
+    /// Upward longwave flux, W m⁻² (K+1).
+    pub lw_up: Vec<f64>,
+    /// Downward longwave flux, W m⁻² (K+1).
+    pub lw_down: Vec<f64>,
+    /// Shortwave flux absorbed by the surface, W m⁻².
+    pub surface_sw_absorbed: f64,
+    /// Longwave flux reaching the surface, W m⁻².
+    pub surface_lw_down: f64,
+}
+
+impl ColumnOutput {
+    /// Output buffers for `nk` layers.
+    pub fn new(nk: usize) -> Self {
+        Self {
+            dtdt_sw: vec![0.0; nk],
+            dtdt_lw: vec![0.0; nk],
+            sw_up: vec![0.0; nk + 1],
+            sw_down: vec![0.0; nk + 1],
+            sw_down_direct: vec![0.0; nk + 1],
+            lw_up: vec![0.0; nk + 1],
+            lw_down: vec![0.0; nk + 1],
+            surface_sw_absorbed: 0.0,
+            surface_lw_down: 0.0,
+        }
+    }
+}
+
+/// Scratch space for one column size; allocate one per thread.
+#[derive(Debug, Clone)]
+pub struct Workspace {
+    t_half: Vec<f64>,
+    tau: Vec<f64>,
+    ssa: Vec<f64>,
+    asym: Vec<f64>,
+    b_half: Vec<f64>,
+    b_layer: Vec<f64>,
+    layers: Vec<LayerResponse>,
+    s1: Vec<f64>,
+    s2: Vec<f64>,
+}
+
+impl Workspace {
+    /// Scratch for `nk` layers.
+    pub fn new(nk: usize) -> Self {
+        Self {
+            t_half: vec![0.0; nk + 1],
+            tau: vec![0.0; nk],
+            ssa: vec![0.0; nk],
+            asym: vec![0.0; nk],
+            b_half: vec![0.0; nk + 1],
+            b_layer: vec![0.0; nk],
+            layers: vec![LayerResponse::default(); nk],
+            s1: vec![0.0; nk + 1],
+            s2: vec![0.0; nk + 1],
+        }
+    }
+}
+
+/// Column radiation driver: an optics model for each spectral range plus
+/// solver settings. `Send + Sync`, so one instance serves all threads.
+pub struct ColumnRadiation<L: LongwaveOptics, S: ShortwaveOptics> {
+    /// Longwave optics.
+    pub longwave: L,
+    /// Shortwave optics.
+    pub shortwave: S,
+    /// Angular quadrature for longwave fluxes.
+    pub quadrature: AngularQuadrature,
+    /// Apply delta-Eddington scaling to shortwave optics (Joseph et al. 1976).
+    pub delta_scaling: bool,
+}
+
+impl<L: LongwaveOptics, S: ShortwaveOptics> ColumnRadiation<L, S> {
+    /// Driver with default settings: three Gauss angles, delta scaling on.
+    pub fn new(longwave: L, shortwave: S) -> Self {
+        Self {
+            longwave,
+            shortwave,
+            quadrature: AngularQuadrature::default(),
+            delta_scaling: true,
+        }
+    }
+
+    /// Computes fluxes and heating rates of `col` into `out`.
+    pub fn compute(&self, col: &Column, ws: &mut Workspace, out: &mut ColumnOutput) {
+        let nk = col.t_layer.len();
+        assert!(nk >= 1, "column needs at least one layer");
+        assert_eq!(col.p_half.len(), nk + 1, "p_half must have K+1 values");
+        assert_eq!(col.cp.len(), nk, "cp must have K values");
+        assert_eq!(ws.tau.len(), nk, "workspace size does not match the column");
+        assert_eq!(
+            out.dtdt_sw.len(),
+            nk,
+            "output size does not match the column"
+        );
+        for k in 0..nk {
+            assert!(
+                col.p_half[k + 1] > col.p_half[k],
+                "p_half must increase downward"
+            );
+        }
+        resolve_half_temperatures(col, &mut ws.t_half);
+
+        // Longwave.
+        out.lw_up.fill(0.0);
+        out.lw_down.fill(0.0);
+        for i in 0..self.longwave.n_points() {
+            let b_s = self.longwave.point(
+                col,
+                &ws.t_half,
+                i,
+                &mut ws.tau,
+                &mut ws.b_layer,
+                &mut ws.b_half,
+            );
+            fluxes_no_scattering(
+                &self.quadrature,
+                &ws.tau,
+                &ws.b_layer,
+                &ws.b_half,
+                b_s,
+                col.surface.emissivity,
+                0.0,
+                &mut out.lw_up,
+                &mut out.lw_down,
+                &mut ws.s1,
+            );
+        }
+
+        // Shortwave.
+        out.sw_up.fill(0.0);
+        out.sw_down.fill(0.0);
+        out.sw_down_direct.fill(0.0);
+        if col.cos_zenith > 0.0 && col.toa_solar_flux > 0.0 {
+            let mu0 = col.cos_zenith;
+            for i in 0..self.shortwave.n_points() {
+                let frac = self
+                    .shortwave
+                    .point(col, i, &mut ws.tau, &mut ws.ssa, &mut ws.asym);
+                for k in 0..nk {
+                    let (t, w, g) = if self.delta_scaling {
+                        delta_scale(ws.tau[k], ws.ssa[k], ws.asym[k])
+                    } else {
+                        (ws.tau[k], ws.ssa[k], ws.asym[k])
+                    };
+                    ws.layers[k] = layer_response(t, w, g, mu0);
+                }
+                adding(
+                    &ws.layers,
+                    frac * col.toa_solar_flux * mu0,
+                    col.surface.albedo_direct,
+                    col.surface.albedo_diffuse,
+                    &mut out.sw_up,
+                    &mut out.sw_down,
+                    &mut out.sw_down_direct,
+                    &mut ws.s1,
+                    &mut ws.s2,
+                );
+            }
+        }
+
+        // Heating rates from flux convergence.
+        for k in 0..nk {
+            let dp = col.p_half[k + 1] - col.p_half[k];
+            let c = col.gravity / (col.cp[k] * dp);
+            let net_sw_top = out.sw_up[k] - out.sw_down[k];
+            let net_sw_bot = out.sw_up[k + 1] - out.sw_down[k + 1];
+            let net_lw_top = out.lw_up[k] - out.lw_down[k];
+            let net_lw_bot = out.lw_up[k + 1] - out.lw_down[k + 1];
+            out.dtdt_sw[k] = c * (net_sw_bot - net_sw_top);
+            out.dtdt_lw[k] = c * (net_lw_bot - net_lw_top);
+        }
+        out.surface_sw_absorbed = out.sw_down[nk] - out.sw_up[nk];
+        out.surface_lw_down = out.lw_down[nk];
+    }
+}
+
+/// Half-level temperatures: given, or interpolated linearly in ln p between
+/// layer midpoints (midpoint pressure (p_k + p_k+1)/2), extrapolated to the top half level, and the surface
+/// temperature at the bottom half level.
+pub fn resolve_half_temperatures(col: &Column, t_half: &mut [f64]) {
+    let nk = col.t_layer.len();
+    if let Some(t) = col.t_half {
+        assert_eq!(t.len(), nk + 1, "t_half must have K+1 values");
+        t_half.copy_from_slice(t);
+        return;
+    }
+    // Layer midpoint pressure (p_k + p_k+1)/2, finite also for a top layer
+    // that reaches p = 0.
+    let lnp_mid = |k: usize| (0.5 * (col.p_half[k] + col.p_half[k + 1])).ln();
+    for k in 1..nk {
+        let (a, b) = (lnp_mid(k - 1), lnp_mid(k));
+        let x = col.p_half[k].ln();
+        let w = (x - a) / (b - a);
+        t_half[k] = col.t_layer[k - 1] + w * (col.t_layer[k] - col.t_layer[k - 1]);
+    }
+    // Top: the layer temperature (no information above; an isothermal
+    // extrapolation avoids overshoot at p → 0).
+    t_half[0] = col.t_layer[0];
+    t_half[nk] = col.t_surface;
+}
+
+/// A grey absorber: one spectral point with optical depth κ Δp / g and
+/// source B = σT⁴/π. An idealisation (no real gas is grey) used for
+/// analytic verification and idealised climate experiments.
+#[derive(Debug, Clone, Copy)]
+pub struct GreyLongwave {
+    /// Mass absorption coefficient κ, m² kg⁻¹.
+    pub mass_absorption: f64,
+}
+
+impl LongwaveOptics for GreyLongwave {
+    fn n_points(&self) -> usize {
+        1
+    }
+    fn point(
+        &self,
+        col: &Column,
+        t_half: &[f64],
+        _i: usize,
+        tau: &mut [f64],
+        b_layer: &mut [f64],
+        b_half: &mut [f64],
+    ) -> f64 {
+        let sigma_pi = worldsim_constants::exact::stefan_boltzmann() / std::f64::consts::PI;
+        for k in 0..tau.len() {
+            tau[k] = self.mass_absorption * (col.p_half[k + 1] - col.p_half[k]) / col.gravity;
+            b_layer[k] = sigma_pi * col.t_layer[k].powi(4);
+        }
+        for (b, t) in b_half.iter_mut().zip(t_half) {
+            *b = sigma_pi * t.powi(4);
+        }
+        sigma_pi * col.t_surface.powi(4)
+    }
+}
+
+/// Grey shortwave optics: one spectral point with uniform mass extinction,
+/// single-scattering albedo and asymmetry. An idealisation for verification.
+#[derive(Debug, Clone, Copy)]
+pub struct GreyShortwave {
+    /// Mass extinction coefficient, m² kg⁻¹.
+    pub mass_extinction: f64,
+    /// Single-scattering albedo.
+    pub ssa: f64,
+    /// Asymmetry parameter.
+    pub asymmetry: f64,
+}
+
+impl ShortwaveOptics for GreyShortwave {
+    fn n_points(&self) -> usize {
+        1
+    }
+    fn point(
+        &self,
+        col: &Column,
+        _i: usize,
+        tau: &mut [f64],
+        ssa: &mut [f64],
+        asym: &mut [f64],
+    ) -> f64 {
+        for k in 0..tau.len() {
+            tau[k] = self.mass_extinction * (col.p_half[k + 1] - col.p_half[k]) / col.gravity;
+            ssa[k] = self.ssa;
+            asym[k] = self.asymmetry;
+        }
+        1.0
+    }
+}

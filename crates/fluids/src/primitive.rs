@@ -19,13 +19,27 @@
 //! uses α_k = 1 − (σ_{k−½}/Δσ_k) ln(σ_{k+½}/σ_{k−½}) (α₁ = ln 2) for the
 //! full-level geopotential. Time: classical RK4.
 //!
+//! Moist air (optional, [`PrimitiveEquations::with_moisture`]) follows
+//! the ECMWF IFS formulation (IFS Documentation Cy49r1, Part III, eqs.
+//! 2.1–2.6): specific humidity q is advected like T, the pressure gradient
+//! and the hydrostatic equation use the virtual temperature
+//! T_v = T(1 + (1/ε − 1)q) with ε = M_w/M_a, and the energy-conversion term
+//! becomes κ T_v ω/((1 + (δ − 1)q)p) with δ = c_p,vap/c_p,dry. Large-scale
+//! condensation is an isobaric saturation adjustment after each step, with
+//! the condensate rained out at once.
+//!
 //! Model card: `docs/models/primitive-equations.md`.
 
 use crate::sphere::{Planet, SphericalHarmonics};
 use rayon::prelude::*;
 use rustfft::num_complex::Complex;
+use worldsim_thermo::humid_air;
+use worldsim_thermo::iapws95::WATER;
+use worldsim_thermo::ice::TRIPLE_POINT_TEMPERATURE;
 use worldsim_units::prelude::*;
-use worldsim_units::si::time::second;
+use worldsim_units::si::{
+    mass_density::kilogram_per_cubic_meter, thermodynamic_temperature::kelvin, time::second,
+};
 
 type C64 = Complex<f64>;
 
@@ -54,26 +68,131 @@ impl DryAir {
     }
 }
 
+/// Water vapour carried by a [`PrimitiveEquations`] model.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Moisture {
+    /// ε = M_w/M_a, the ratio of the molar masses of water and dry air.
+    pub epsilon: f64,
+    /// Isobaric heat capacity of water vapour c_p,vap, J kg⁻¹ K⁻¹.
+    pub cp_vapour: f64,
+    /// Whether supersaturation condenses and rains out after each step.
+    pub condensation: bool,
+}
+
+impl Moisture {
+    /// Water vapour in air: ε from the CIPM-2007 dry-air molar mass
+    /// ([`humid_air::molar_mass_ratio`]) and c_p,vap of the ideal gas from
+    /// IAPWS-95 at the triple-point temperature (1 mg m⁻³). Over
+    /// 200–310 K the ideal-gas c_p,vap varies by under 1 %. Condensation on.
+    pub fn water_vapour() -> Self {
+        let cp = WATER
+            .state(
+                ThermodynamicTemperature::new::<kelvin>(TRIPLE_POINT_TEMPERATURE),
+                MassDensity::new::<kilogram_per_cubic_meter>(1e-6),
+            )
+            .isobaric_heat_capacity();
+        Self {
+            epsilon: humid_air::molar_mass_ratio(),
+            cp_vapour: cp.value,
+            condensation: true,
+        }
+    }
+
+    /// The same vapour without condensation (adiabatic tracer runs).
+    pub fn without_condensation(self) -> Self {
+        Self {
+            condensation: false,
+            ..self
+        }
+    }
+}
+
+/// Isobaric saturation adjustment of a supersaturated parcel: returns
+/// (T′, q′) with q′ = q_s(T′, p) and
+/// c_p,m (T′ − T) = L(T′)(q − q′), c_p,m = (1 − q)c_p,dry + q c_p,vap,
+/// condensing to liquid at or above 273.16 K and to ice below (the stable
+/// condensed phase). An unsaturated parcel is returned unchanged.
+pub fn saturation_adjustment(t: f64, p: f64, q: f64, cp_dry: f64, cp_vapour: f64) -> (f64, f64) {
+    let ice = |x: f64| x < TRIPLE_POINT_TEMPERATURE;
+    let qs = |x: f64| humid_air::saturation_specific_humidity_si(x, p, ice(x));
+    if q <= qs(t) {
+        return (t, q);
+    }
+    let latent = |x: f64| {
+        if ice(x) {
+            humid_air::latent_heat_sublimation_si(x)
+        } else {
+            humid_air::latent_heat_vaporization_si(x)
+        }
+    };
+    let cpm = (1.0 - q) * cp_dry + q * cp_vapour;
+    let f = |x: f64| cpm * (x - t) - latent(x) * (q - qs(x));
+    // Newton with a centred-difference slope (f is smooth on either side
+    // of the triple point; the root lies on one side).
+    let mut x = t;
+    for _ in 0..50 {
+        let h = 1e-4;
+        let d = (f(x + h) - f(x - h)) / (2.0 * h);
+        let dx = f(x) / d;
+        x -= dx;
+        if dx.abs() < 1e-12 * x {
+            break;
+        }
+    }
+    (x, qs(x))
+}
+
 /// Physics acting on one column: forcing, friction, heating. Called at
 /// every grid column at every Runge–Kutta stage with the column's winds
 /// (m s⁻¹) and temperatures (K), top to bottom at the full σ levels; adds
 /// tendencies (m s⁻², K s⁻¹) to `du`, `dv`, `dt`.
 pub trait ColumnForcing: Send + Sync {
-    /// Adds the tendencies of one column at latitude `lat`, longitude `lon`.
-    #[allow(clippy::too_many_arguments)]
-    fn tendencies(
-        &self,
-        lat: f64,
-        lon: f64,
-        sigma: &[f64],
-        ps: f64,
-        u: &[f64],
-        v: &[f64],
-        t: &[f64],
-        du: &mut [f64],
-        dv: &mut [f64],
-        dt: &mut [f64],
-    );
+    /// Adds the tendencies of one column to `out`.
+    fn tendencies(&self, col: &ColumnState, out: &mut ColumnTendency);
+}
+
+/// One model column as seen by [`ColumnForcing`], SI units, top to bottom.
+#[derive(Debug, Clone, Copy)]
+pub struct ColumnState<'a> {
+    /// Model time, s.
+    pub time: f64,
+    /// Latitude and longitude, rad.
+    pub lat: f64,
+    /// Longitude, rad.
+    pub lon: f64,
+    /// Full-level σ (K values).
+    pub sigma: &'a [f64],
+    /// Half-level σ (K + 1 values, 0 at the top, 1 at the surface).
+    pub sigma_half: &'a [f64],
+    /// Surface pressure, Pa.
+    pub ps: f64,
+    /// Eastward and northward wind, m s⁻¹.
+    pub u: &'a [f64],
+    /// Northward wind, m s⁻¹.
+    pub v: &'a [f64],
+    /// Temperature, K.
+    pub t: &'a [f64],
+    /// Specific humidity, kg kg⁻¹ (zero for dry air).
+    pub q: &'a [f64],
+    /// Isobaric heat capacity of each layer, c_p,m = c_p(1 + (δ − 1)q),
+    /// J kg⁻¹ K⁻¹: heating dT/dt = (g/c_p,m) ∂F/∂p conserves the model's
+    /// energy with it.
+    pub cp: &'a [f64],
+    /// Gravitational acceleration, m s⁻².
+    pub gravity: f64,
+}
+
+/// Tendencies a [`ColumnForcing`] adds, per level.
+#[derive(Debug)]
+pub struct ColumnTendency<'a> {
+    /// du/dt, m s⁻².
+    pub du: &'a mut [f64],
+    /// dv/dt, m s⁻².
+    pub dv: &'a mut [f64],
+    /// dT/dt, K s⁻¹.
+    pub dt: &'a mut [f64],
+    /// dq/dt, s⁻¹ (ignored for dry air).
+    pub dq: &'a mut [f64],
 }
 
 /// The Held & Suarez (Bull. Am. Meteorol. Soc. 75, 1825–1830 (1994))
@@ -97,33 +216,21 @@ pub struct HeldSuarez {
 }
 
 impl ColumnForcing for HeldSuarez {
-    fn tendencies(
-        &self,
-        lat: f64,
-        _lon: f64,
-        sigma: &[f64],
-        ps: f64,
-        u: &[f64],
-        v: &[f64],
-        t: &[f64],
-        du: &mut [f64],
-        dv: &mut [f64],
-        dt: &mut [f64],
-    ) {
+    fn tendencies(&self, col: &ColumnState, out: &mut ColumnTendency) {
         let day = 86_400.0;
         let (kf, ka, ks) = (1.0 / day, 1.0 / (40.0 * day), 1.0 / (4.0 * day));
         let (sb, dty, dtz, p0) = (0.7, 60.0, 10.0, 1.0e5);
-        let (sn, cs) = lat.sin_cos();
-        for k in 0..sigma.len() {
-            let p = sigma[k] * ps;
+        let (sn, cs) = col.lat.sin_cos();
+        for k in 0..col.sigma.len() {
+            let p = col.sigma[k] * col.ps;
             let teq = ((315.0 - dty * sn * sn - dtz * (p / p0).ln() * cs * cs)
                 * (p / p0).powf(self.kappa))
             .max(200.0);
-            let w = ((sigma[k] - sb) / (1.0 - sb)).max(0.0);
+            let w = ((col.sigma[k] - sb) / (1.0 - sb)).max(0.0);
             let kt = ka + (ks - ka) * w * cs.powi(4);
-            du[k] -= kf * w * u[k];
-            dv[k] -= kf * w * v[k];
-            dt[k] -= kt * (t[k] - teq);
+            out.du[k] -= kf * w * col.u[k];
+            out.dv[k] -= kf * w * col.v[k];
+            out.dt[k] -= kt * (col.t[k] - teq);
         }
     }
 }
@@ -134,6 +241,8 @@ struct State {
     zeta: Vec<Vec<C64>>,
     delta: Vec<Vec<C64>>,
     temp: Vec<Vec<C64>>,
+    /// Specific humidity per level; empty for dry air.
+    q: Vec<Vec<C64>>,
     lnps: Vec<C64>,
 }
 
@@ -145,6 +254,7 @@ impl State {
             zeta: g(&self.zeta, &k.zeta),
             delta: g(&self.delta, &k.delta),
             temp: g(&self.temp, &k.temp),
+            q: g(&self.q, &k.q),
             lnps: f(&self.lnps, &k.lnps),
         }
     }
@@ -161,6 +271,8 @@ pub struct LevelGrid {
     pub temperature: Vec<f64>,
     /// Relative vorticity ζ, s⁻¹.
     pub vorticity: Vec<f64>,
+    /// Specific humidity q, kg kg⁻¹ (zero for dry air).
+    pub humidity: Vec<f64>,
 }
 
 /// Global hydrostatic dynamical core in σ coordinates.
@@ -180,6 +292,11 @@ pub struct PrimitiveEquations {
     state: State,
     t: f64,
     forcing: Option<Box<dyn ColumnForcing>>,
+    moisture: Option<Moisture>,
+    /// Accumulated precipitation per grid point, kg m⁻².
+    rain: Vec<f64>,
+    /// Change of total energy by condensation so far, J.
+    latent: f64,
 }
 
 impl std::fmt::Debug for dyn ColumnForcing {
@@ -230,10 +347,14 @@ impl PrimitiveEquations {
                 zeta: vec![zero.clone(); k],
                 delta: vec![zero.clone(); k],
                 temp: vec![zero.clone(); k],
+                q: Vec::new(),
                 lnps: zero,
             },
             t: 0.0,
             forcing: None,
+            moisture: None,
+            rain: vec![0.0; size],
+            latent: 0.0,
         }
     }
 
@@ -244,56 +365,165 @@ impl PrimitiveEquations {
         self
     }
 
-    /// Column-physics tendencies on the grid for the given level fields:
-    /// per level (du, dv, dT) in m s⁻², m s⁻², K s⁻¹.
-    #[allow(clippy::type_complexity)]
-    fn column_tendencies(
+    /// Carries water vapour (initially q = 0; see
+    /// [`PrimitiveEquations::initialize_humidity`]).
+    pub fn with_moisture(mut self, moisture: Moisture) -> Self {
+        let zero = vec![C64::new(0.0, 0.0); self.sht.len()];
+        self.state.q = vec![zero; self.levels()];
+        self.moisture = Some(moisture);
+        self
+    }
+
+    /// Sets the specific humidity `q(λ, φ, σ)` (kg kg⁻¹) at the full levels.
+    pub fn initialize_humidity(&mut self, q: impl Fn(f64, f64, f64) -> f64 + Sync) {
+        assert!(self.moisture.is_some(), "model has no moisture");
+        let (nlat, nlon) = (self.sht.nlat(), self.sht.nlon());
+        let sigma = self.full_levels();
+        self.state.q = sigma
+            .par_iter()
+            .map(|&s| {
+                let mut g = vec![0.0; nlat * nlon];
+                for j in 0..nlat {
+                    let lat = self.sht.sin_latitudes()[j].asin();
+                    for i in 0..nlon {
+                        g[j * nlon + i] = q(self.sht.longitude(i), lat, s);
+                    }
+                }
+                self.sht.analysis(&g)
+            })
+            .collect();
+    }
+
+    /// (1/ε − 1, δ − 1) for moist air, zeros for dry air.
+    fn moist_factors(&self) -> (f64, f64) {
+        match self.moisture {
+            Some(m) => (1.0 / m.epsilon - 1.0, m.cp_vapour / self.gas.cp - 1.0),
+            None => (0.0, 0.0),
+        }
+    }
+
+    /// Applies `f` to every grid column of the given level fields (u, v
+    /// are U = u cos φ, V = v cos φ; q may be empty for dry air), in
+    /// parallel; results in grid order.
+    #[allow(clippy::too_many_arguments)]
+    fn map_grid_columns<R: Send>(
         &self,
+        time: f64,
         lnps_grid: &[f64],
         u: &[&[f64]],
         v: &[&[f64]],
         t: &[&[f64]],
-    ) -> Option<(Vec<Vec<f64>>, Vec<Vec<f64>>, Vec<Vec<f64>>)> {
-        let forcing = self.forcing.as_ref()?;
+        q: &[&[f64]],
+        f: impl Fn(&ColumnState) -> R + Sync,
+    ) -> Vec<R> {
         let nk = self.levels();
         let nlon = self.sht.nlon();
-        let size = lnps_grid.len();
         let sigma = self.full_levels();
-        let cols: Vec<(Vec<f64>, Vec<f64>, Vec<f64>)> = (0..size)
+        let (_, dcp) = self.moist_factors();
+        (0..lnps_grid.len())
             .into_par_iter()
-            .map(|q| {
-                let mu = self.sht.sin_latitudes()[q / nlon];
+            .map(|i| {
+                let mu = self.sht.sin_latitudes()[i / nlon];
                 let c = (1.0 - mu * mu).sqrt();
-                let cu: Vec<f64> = (0..nk).map(|k| u[k][q] / c).collect();
-                let cv: Vec<f64> = (0..nk).map(|k| v[k][q] / c).collect();
-                let ct: Vec<f64> = (0..nk).map(|k| t[k][q]).collect();
-                let (mut du, mut dv, mut dt) = (vec![0.0; nk], vec![0.0; nk], vec![0.0; nk]);
-                forcing.tendencies(
-                    mu.asin(),
-                    self.sht.longitude(q % nlon),
-                    &sigma,
-                    lnps_grid[q].exp(),
-                    &cu,
-                    &cv,
-                    &ct,
-                    &mut du,
-                    &mut dv,
-                    &mut dt,
-                );
-                (du, dv, dt)
+                let cu: Vec<f64> = (0..nk).map(|k| u[k][i] / c).collect();
+                let cv: Vec<f64> = (0..nk).map(|k| v[k][i] / c).collect();
+                let ct: Vec<f64> = (0..nk).map(|k| t[k][i]).collect();
+                let cq: Vec<f64> = (0..nk)
+                    .map(|k| if q.is_empty() { 0.0 } else { q[k][i] })
+                    .collect();
+                let cp: Vec<f64> = cq.iter().map(|x| self.gas.cp * (1.0 + dcp * x)).collect();
+                f(&ColumnState {
+                    time,
+                    lat: mu.asin(),
+                    lon: self.sht.longitude(i % nlon),
+                    sigma: &sigma,
+                    sigma_half: &self.half,
+                    ps: lnps_grid[i].exp(),
+                    u: &cu,
+                    v: &cv,
+                    t: &ct,
+                    q: &cq,
+                    cp: &cp,
+                    gravity: self.planet.g,
+                })
             })
-            .collect();
-        let mut du = vec![vec![0.0; size]; nk];
-        let mut dv = vec![vec![0.0; size]; nk];
-        let mut dt = vec![vec![0.0; size]; nk];
-        for (q, (a, b, c)) in cols.into_iter().enumerate() {
-            for k in 0..nk {
-                du[k][q] = a[k];
-                dv[k][q] = b[k];
-                dt[k][q] = c[k];
+            .collect()
+    }
+
+    /// Evaluates `f` on every column of the current state (diagnostics:
+    /// fluxes, column integrals), in grid order (latitude-major).
+    pub fn map_columns<R: Send>(&self, f: impl Fn(&ColumnState) -> R + Sync) -> Vec<R> {
+        let (lg, uc, vc, tg, qg) = self.grid_columns_now();
+        let us: Vec<&[f64]> = uc.iter().map(|x| x.as_slice()).collect();
+        let vs: Vec<&[f64]> = vc.iter().map(|x| x.as_slice()).collect();
+        let ts: Vec<&[f64]> = tg.iter().map(|x| x.as_slice()).collect();
+        let qs: Vec<&[f64]> = qg.iter().map(|x| x.as_slice()).collect();
+        self.map_grid_columns(self.t, &lg, &us, &vs, &ts, &qs, f)
+    }
+
+    /// Grid ln p_s and per-level U, V, T, q of the current state.
+    #[allow(clippy::type_complexity)]
+    fn grid_columns_now(
+        &self,
+    ) -> (
+        Vec<f64>,
+        Vec<Vec<f64>>,
+        Vec<Vec<f64>>,
+        Vec<Vec<f64>>,
+        Vec<Vec<f64>>,
+    ) {
+        let a = self.planet.radius;
+        let lg = self.sht.synthesis(&self.state.lnps);
+        let (mut uc, mut vc, mut tg, mut qg) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for k in 0..self.levels() {
+            let psi = self.sht.inverse_laplacian(&self.state.zeta[k], a);
+            let chi = self.sht.inverse_laplacian(&self.state.delta[k], a);
+            let (u, v) = self.sht.velocity(&psi, &chi, a);
+            uc.push(u);
+            vc.push(v);
+            tg.push(self.sht.synthesis(&self.state.temp[k]));
+            if self.moisture.is_some() {
+                qg.push(self.sht.synthesis(&self.state.q[k]));
             }
         }
-        Some((du, dv, dt))
+        (lg, uc, vc, tg, qg)
+    }
+
+    /// Column-physics tendencies on the grid for the given level fields:
+    /// per level (du, dv, dT, dq).
+    #[allow(clippy::type_complexity, clippy::too_many_arguments)]
+    fn column_tendencies(
+        &self,
+        time: f64,
+        lnps_grid: &[f64],
+        u: &[&[f64]],
+        v: &[&[f64]],
+        t: &[&[f64]],
+        q: &[&[f64]],
+    ) -> Option<[Vec<Vec<f64>>; 4]> {
+        let forcing = self.forcing.as_ref()?;
+        let nk = self.levels();
+        let size = lnps_grid.len();
+        let cols = self.map_grid_columns(time, lnps_grid, u, v, t, q, |col| {
+            let mut o = [vec![0.0; nk], vec![0.0; nk], vec![0.0; nk], vec![0.0; nk]];
+            let [du, dv, dt, dq] = &mut o;
+            forcing.tendencies(col, &mut ColumnTendency { du, dv, dt, dq });
+            o
+        });
+        let mut out = [
+            vec![vec![0.0; size]; nk],
+            vec![vec![0.0; size]; nk],
+            vec![vec![0.0; size]; nk],
+            vec![vec![0.0; size]; nk],
+        ];
+        for (i, c) in cols.into_iter().enumerate() {
+            for (f, x) in out.iter_mut().zip(c) {
+                for k in 0..nk {
+                    f[k][i] = x[k];
+                }
+            }
+        }
+        Some(out)
     }
 
     /// Equally spaced σ half levels for `k` layers.
@@ -375,7 +605,7 @@ impl PrimitiveEquations {
     }
 
     /// Tendency of a state.
-    fn tendency(&self, s: &State) -> State {
+    fn tendency(&self, s: &State, time: f64) -> State {
         let sht = &self.sht;
         let a = self.planet.radius;
         let (r, kappa) = (self.gas.r, self.gas.kappa());
@@ -398,9 +628,13 @@ impl PrimitiveEquations {
             zeta: Vec<f64>,
             delta: Vec<f64>,
             temp: Vec<f64>,
+            q: Vec<f64>,
+            tv: Vec<f64>,
             dd: Vec<f64>,
             vgl: Vec<f64>,
         }
+        let (virt, dcp) = self.moist_factors();
+        let moist = self.moisture.is_some();
         let lv: Vec<Lv> = (0..nk)
             .into_par_iter()
             .map(|k| {
@@ -410,6 +644,12 @@ impl PrimitiveEquations {
                 let zeta = sht.synthesis(&s.zeta[k]);
                 let delta = sht.synthesis(&s.delta[k]);
                 let temp = sht.synthesis(&s.temp[k]);
+                let q = if moist {
+                    sht.synthesis(&s.q[k])
+                } else {
+                    vec![0.0; size]
+                };
+                let tv = (0..size).map(|i| temp[i] * (1.0 + virt * q[i])).collect();
                 let vgl: Vec<f64> = (0..size)
                     .map(|q| (u[q] * gx[q] + v[q] * gy[q]) / one_minus_mu2[q])
                     .collect();
@@ -420,6 +660,8 @@ impl PrimitiveEquations {
                     zeta,
                     delta,
                     temp,
+                    q,
+                    tv,
                     dd,
                     vgl,
                 }
@@ -449,21 +691,22 @@ impl PrimitiveEquations {
         let mut below = self.phis.clone(); // Φ at half level k + ½
         for k in (0..nk).rev() {
             for q in 0..size {
-                phi[k][q] = below[q] + self.alpha[k] * r * lv[k].temp[q];
+                phi[k][q] = below[q] + self.alpha[k] * r * lv[k].tv[q];
             }
             if k > 0 {
                 for q in 0..size {
-                    below[q] += r * lv[k].temp[q] * self.logr[k];
+                    below[q] += r * lv[k].tv[q] * self.logr[k];
                 }
             }
         }
         // σ̇ ∂X/∂σ at full level k (Simmons & Burridge 1981, eq. 3.8);
-        // `which` selects u cos φ, v cos φ or T.
+        // `which` selects u cos φ, v cos φ, T or q.
         let field = |j: usize, which: usize, q: usize| -> f64 {
             match which {
                 0 => lv[j].u[q],
                 1 => lv[j].v[q],
-                _ => lv[j].temp[q],
+                2 => lv[j].temp[q],
+                _ => lv[j].q[q],
             }
         };
         let vadv = |which: usize, k: usize, q: usize| -> f64 {
@@ -481,11 +724,17 @@ impl PrimitiveEquations {
             let us: Vec<&[f64]> = lv.iter().map(|l| l.u.as_slice()).collect();
             let vs: Vec<&[f64]> = lv.iter().map(|l| l.v.as_slice()).collect();
             let ts: Vec<&[f64]> = lv.iter().map(|l| l.temp.as_slice()).collect();
-            self.column_tendencies(&lg, &us, &vs, &ts)
+            let qs: Vec<&[f64]> = if moist {
+                lv.iter().map(|l| l.q.as_slice()).collect()
+            } else {
+                Vec::new()
+            };
+            self.column_tendencies(time, &lg, &us, &vs, &ts, &qs)
         } else {
             None
         };
-        let out: Vec<(Vec<C64>, Vec<C64>, Vec<C64>)> = (0..nk)
+        #[allow(clippy::type_complexity)]
+        let out: Vec<(Vec<C64>, Vec<C64>, Vec<C64>, Vec<C64>)> = (0..nk)
             .into_par_iter()
             .map(|k| {
                 let l = &lv[k];
@@ -498,8 +747,8 @@ impl PrimitiveEquations {
                 );
                 for q in 0..size {
                     let eta = l.zeta[q] + self.coriolis[q];
-                    fu[q] = eta * l.v[q] - vadv(0, k, q) - r * l.temp[q] * gx[q];
-                    fv[q] = -eta * l.u[q] - vadv(1, k, q) - r * l.temp[q] * gy[q];
+                    fu[q] = eta * l.v[q] - vadv(0, k, q) - r * l.tv[q] * gx[q];
+                    fv[q] = -eta * l.u[q] - vadv(1, k, q) - r * l.tv[q] * gy[q];
                     ge[q] =
                         phi[k][q] + (l.u[q] * l.u[q] + l.v[q] * l.v[q]) / (2.0 * one_minus_mu2[q]);
                     tu[q] = l.u[q] * l.temp[q];
@@ -509,8 +758,9 @@ impl PrimitiveEquations {
                     if k > 0 {
                         wp -= self.logr[k] * partial[k][q] / self.dsig[k];
                     }
-                    tsrc[q] = l.temp[q] * l.delta[q] - vadv(2, k, q) + kappa * l.temp[q] * wp;
-                    if let Some((fdu, fdv, fdt)) = &forced {
+                    tsrc[q] = l.temp[q] * l.delta[q] - vadv(2, k, q)
+                        + kappa * l.tv[q] * wp / (1.0 + dcp * l.q[q]);
+                    if let Some([fdu, fdv, fdt, _]) = &forced {
                         // Forcing tendencies of u, v times cos φ for U, V.
                         let c = one_minus_mu2[q].sqrt();
                         fu[q] += fdu[k][q] * c;
@@ -531,21 +781,41 @@ impl PrimitiveEquations {
                 let adv = sht.divergence_form(&tu, &tv, a);
                 let src = sht.analysis(&tsrc);
                 let dt: Vec<C64> = src.iter().zip(&adv).map(|(x, y)| x - y).collect();
-                (dz, dd, dt)
+                let dq = if moist {
+                    let qu: Vec<f64> = (0..size).map(|q| l.u[q] * l.q[q]).collect();
+                    let qv: Vec<f64> = (0..size).map(|q| l.v[q] * l.q[q]).collect();
+                    let qsrc: Vec<f64> = (0..size)
+                        .map(|q| {
+                            let f = forced.as_ref().map_or(0.0, |[.., fdq]| fdq[k][q]);
+                            l.q[q] * l.delta[q] - vadv(3, k, q) + f
+                        })
+                        .collect();
+                    let adv = sht.divergence_form(&qu, &qv, a);
+                    let src = sht.analysis(&qsrc);
+                    src.iter().zip(&adv).map(|(x, y)| x - y).collect()
+                } else {
+                    Vec::new()
+                };
+                (dz, dd, dt, dq)
             })
             .collect();
         let mut zeta = Vec::with_capacity(nk);
         let mut delta = Vec::with_capacity(nk);
         let mut temp = Vec::with_capacity(nk);
-        for (z, d, t) in out {
+        let mut q = Vec::new();
+        for (z, d, t, w) in out {
             zeta.push(z);
             delta.push(d);
             temp.push(t);
+            if moist {
+                q.push(w);
+            }
         }
         State {
             zeta,
             delta,
             temp,
+            q,
             lnps: sht.analysis(&dlnps),
         }
     }
@@ -554,16 +824,113 @@ impl PrimitiveEquations {
     pub fn step(&mut self, dt: Time) {
         let h = dt.value;
         let s0 = self.state.clone();
-        let k1 = self.tendency(&s0);
-        let k2 = self.tendency(&s0.axpy(&k1, 0.5 * h));
-        let k3 = self.tendency(&s0.axpy(&k2, 0.5 * h));
-        let k4 = self.tendency(&s0.axpy(&k3, h));
+        let t0 = self.t;
+        let k1 = self.tendency(&s0, t0);
+        let k2 = self.tendency(&s0.axpy(&k1, 0.5 * h), t0 + 0.5 * h);
+        let k3 = self.tendency(&s0.axpy(&k2, 0.5 * h), t0 + 0.5 * h);
+        let k4 = self.tendency(&s0.axpy(&k3, h), t0 + h);
         self.state = s0
             .axpy(&k1, h / 6.0)
             .axpy(&k2, h / 3.0)
             .axpy(&k3, h / 3.0)
             .axpy(&k4, h / 6.0);
         self.t += h;
+        if self.moisture.is_some_and(|m| m.condensation) {
+            self.condense();
+        }
+    }
+
+    /// Large-scale condensation: saturation adjustment of every grid point
+    /// (p = σ p_s), condensate rained out at once. The increments of T and
+    /// q are added to the spectral state; the rain and the energy change
+    /// are accumulated.
+    fn condense(&mut self) {
+        let m = self.moisture.expect("moist model");
+        let cpd = self.gas.cp;
+        let ps = self.surface_pressure();
+        let sigma = self.full_levels();
+        let g = self.planet.g;
+        let sht = &self.sht;
+        let st = &self.state;
+        let t_old: Vec<Vec<f64>> = (0..self.levels())
+            .into_par_iter()
+            .map(|k| sht.synthesis(&st.temp[k]))
+            .collect();
+        let q_old: Vec<Vec<f64>> = (0..self.levels())
+            .into_par_iter()
+            .map(|k| sht.synthesis(&st.q[k]))
+            .collect();
+        let inc: Vec<(Vec<f64>, Vec<f64>)> = (0..self.levels())
+            .into_par_iter()
+            .map(|k| {
+                let (t, q) = (&t_old[k], &q_old[k]);
+                let mut dt = vec![0.0; t.len()];
+                let mut dq = vec![0.0; t.len()];
+                for i in 0..t.len() {
+                    let (t1, q1) =
+                        saturation_adjustment(t[i], sigma[k] * ps[i], q[i], cpd, m.cp_vapour);
+                    dt[i] = t1 - t[i];
+                    dq[i] = q1 - q[i];
+                }
+                (dt, dq)
+            })
+            .collect();
+        let mut heat = vec![0.0; ps.len()];
+        for (k, (dt, dq)) in inc.iter().enumerate() {
+            if dq.iter().all(|&x| x == 0.0) {
+                continue;
+            }
+            let w = self.dsig[k] / g;
+            for i in 0..ps.len() {
+                self.rain[i] -= dq[i] * ps[i] * w;
+                // Change of c_p,m T (the energy of mass_and_energy).
+                let (t0, q0) = (t_old[k][i], q_old[k][i]);
+                let d = m.cp_vapour / cpd - 1.0;
+                heat[i] += ps[i]
+                    * w
+                    * cpd
+                    * ((1.0 + d * (q0 + dq[i])) * (t0 + dt[i]) - (1.0 + d * q0) * t0);
+            }
+            let at = self.sht.analysis(dt);
+            let aq = self.sht.analysis(dq);
+            for (x, y) in self.state.temp[k].iter_mut().zip(&at) {
+                *x += y;
+            }
+            for (x, y) in self.state.q[k].iter_mut().zip(&aq) {
+                *x += y;
+            }
+        }
+        let a2 = self.planet.radius * self.planet.radius;
+        self.latent += self.sht.integrate(&heat) * a2;
+    }
+
+    /// Accumulated precipitation per grid point, kg m⁻² (mm of water).
+    pub fn precipitation(&self) -> &[f64] {
+        &self.rain
+    }
+
+    /// Total water vapour ∫ Σ_k q_k Δσ_k p_s dA / g (kg), total rain so
+    /// far (kg), and the change of total energy (as in
+    /// [`PrimitiveEquations::mass_and_energy`]) made by condensation so far
+    /// (J): latent heating c_p,m ΔT plus the change of c_p,m as vapour is
+    /// removed at fixed p_s.
+    pub fn water_budget(&self) -> (f64, f64, f64) {
+        let ps = self.surface_pressure();
+        let a2 = self.planet.radius * self.planet.radius;
+        let mut w = vec![0.0; ps.len()];
+        if self.moisture.is_some() {
+            for k in 0..self.levels() {
+                let q = self.sht.synthesis(&self.state.q[k]);
+                for i in 0..ps.len() {
+                    w[i] += q[i] * ps[i] * self.dsig[k];
+                }
+            }
+        }
+        (
+            self.sht.integrate(&w) * a2 / self.planet.g,
+            self.sht.integrate(&self.rain) * a2,
+            self.latent,
+        )
     }
 
     /// Advances to `t_end` with steps no longer than `dt`.
@@ -596,6 +963,11 @@ impl PrimitiveEquations {
             v,
             temperature: sht.synthesis(&self.state.temp[k]),
             vorticity: sht.synthesis(&self.state.zeta[k]),
+            humidity: if self.moisture.is_some() {
+                sht.synthesis(&self.state.q[k])
+            } else {
+                vec![0.0; nlon * sht.nlat()]
+            },
         }
     }
 
@@ -609,20 +981,22 @@ impl PrimitiveEquations {
     }
 
     /// Total mass of the atmosphere ∫ p_s dA / g (kg) and total energy
-    /// ∫ [Σ_k (c_p T_k + |v_k|²/2) Δσ_k + Φ_s] p_s dA / g (J), the
-    /// invariants of the adiabatic, frictionless equations (Simmons &
-    /// Burridge 1981).
+    /// ∫ [Σ_k (c_p,m T_k + |v_k|²/2) Δσ_k + Φ_s] p_s dA / g (J), with
+    /// c_p,m = c_p(1 + (δ − 1)q), the invariants of the adiabatic,
+    /// frictionless equations (Simmons & Burridge 1981).
     pub fn mass_and_energy(&self) -> (f64, f64) {
         let ps = self.surface_pressure();
         let a2 = self.planet.radius * self.planet.radius;
         let g = self.planet.g;
+        let (_, dcp) = self.moist_factors();
         let mut e: Vec<f64> = ps.iter().zip(&self.phis).map(|(p, f)| p * f).collect();
         for k in 0..self.levels() {
             let l = self.level(k);
             for q in 0..ps.len() {
+                let cpm = self.gas.cp * (1.0 + dcp * l.humidity[q]);
                 e[q] += ps[q]
                     * self.dsig[k]
-                    * (self.gas.cp * l.temperature[q] + 0.5 * (l.u[q] * l.u[q] + l.v[q] * l.v[q]));
+                    * (cpm * l.temperature[q] + 0.5 * (l.u[q] * l.u[q] + l.v[q] * l.v[q]));
             }
         }
         (
@@ -632,37 +1006,37 @@ impl PrimitiveEquations {
     }
 
     /// Rate at which the column physics changes total energy,
-    /// ∫ Σ_k (c_p Ṫ_k + u_k u̇_k + v_k v̇_k) Δσ_k p_s dA / g (W), for the
-    /// current state; zero without forcing.
+    /// ∫ Σ_k (c_p,m Ṫ_k + c_p(δ − 1) T_k q̇_k + u_k u̇_k + v_k v̇_k) Δσ_k p_s dA / g
+    /// (W), for the current state; zero without forcing.
     pub fn forcing_power(&self) -> f64 {
         let nk = self.levels();
-        let lg = self.sht.synthesis(&self.state.lnps);
-        let lv: Vec<LevelGrid> = (0..nk).map(|k| self.level(k)).collect();
-        let nlon = self.sht.nlon();
-        let cosf = |q: usize| {
-            let mu = self.sht.sin_latitudes()[q / nlon];
-            (1.0 - mu * mu).sqrt()
-        };
-        let uc: Vec<Vec<f64>> = lv
-            .iter()
-            .map(|l| (0..l.u.len()).map(|q| l.u[q] * cosf(q)).collect())
-            .collect();
-        let vc: Vec<Vec<f64>> = lv
-            .iter()
-            .map(|l| (0..l.v.len()).map(|q| l.v[q] * cosf(q)).collect())
-            .collect();
+        let (lg, uc, vc, tg, qg) = self.grid_columns_now();
         let us: Vec<&[f64]> = uc.iter().map(|x| x.as_slice()).collect();
         let vs: Vec<&[f64]> = vc.iter().map(|x| x.as_slice()).collect();
-        let ts: Vec<&[f64]> = lv.iter().map(|l| l.temperature.as_slice()).collect();
-        let Some((du, dv, dt)) = self.column_tendencies(&lg, &us, &vs, &ts) else {
+        let ts: Vec<&[f64]> = tg.iter().map(|x| x.as_slice()).collect();
+        let qs: Vec<&[f64]> = qg.iter().map(|x| x.as_slice()).collect();
+        let Some([du, dv, dt, dq]) = self.column_tendencies(self.t, &lg, &us, &vs, &ts, &qs) else {
             return 0.0;
         };
+        let (_, dcp) = self.moist_factors();
+        let moist = self.moisture.is_some();
+        let nlon = self.sht.nlon();
         let mut p = vec![0.0; lg.len()];
         for k in 0..nk {
-            for q in 0..lg.len() {
-                p[q] += lg[q].exp()
+            for i in 0..lg.len() {
+                let mu = self.sht.sin_latitudes()[i / nlon];
+                let c2 = 1.0 - mu * mu;
+                let (qk, dqk) = if moist {
+                    (qg[k][i], dq[k][i])
+                } else {
+                    (0.0, 0.0)
+                };
+                let cpm = self.gas.cp * (1.0 + dcp * qk);
+                p[i] += lg[i].exp()
                     * self.dsig[k]
-                    * (self.gas.cp * dt[k][q] + lv[k].u[q] * du[k][q] + lv[k].v[q] * dv[k][q]);
+                    * (cpm * dt[k][i]
+                        + self.gas.cp * dcp * tg[k][i] * dqk
+                        + (uc[k][i] * du[k][i] + vc[k][i] * dv[k][i]) / c2.sqrt());
             }
         }
         self.sht.integrate(&p) * self.planet.radius * self.planet.radius / self.planet.g

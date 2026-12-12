@@ -1,4 +1,4 @@
-# Model card: hydrostatic primitive equations on the sphere (dry dynamical core)
+# Model card: hydrostatic primitive equations on the sphere (dynamical core, dry or moist)
 
 ## Summary
 Global, three-dimensional, dry atmosphere (`worldsim_fluids::primitive`):
@@ -44,14 +44,55 @@ Gas constants and planet parameters are inputs.
   Newtonian cooling to T_eq with k_a = 1/40 day⁻¹, k_s = 1/4 day⁻¹,
   ΔT_y = 60 K, Δθ_z = 10 K, T_eq ≥ 200 K.
 
+## Moist air
+`with_moisture(Moisture::water_vapour())` adds specific humidity q,
+following the ECMWF IFS equations (IFS Documentation Cy49r1, Part III,
+eqs. 2.1–2.6):
+
+```text
+∂v/∂t = … − R T_v ∇ln p_s − ∇Φ,     ∂Φ/∂ln σ = −R T_v
+∂T/∂t = … + κ T_v ω / ((1 + (δ − 1) q) p)
+∂q/∂t = −v·∇q − σ̇ ∂q/∂σ            (+ condensation)
+T_v = T (1 + (1/ε − 1) q),   ε = M_w/M_a,   δ = c_p,vap/c_p,dry
+```
+
+ε uses the CIPM-2007 dry-air molar mass (`worldsim_thermo::humid_air`);
+c_p,vap is the IAPWS-95 ideal-gas value at 273.16 K (varies under 1 %
+over 200–310 K). The discretisation of q is that of T (Simmons & Burridge
+vertical advection), and T_v replaces T in the geopotential and the
+pressure gradient, so the isothermal rest state stays exact.
+
+Large-scale condensation: after each step, every grid point
+(p = σ p_s) with q > q_s(T, p) is adjusted isobarically to
+q′ = q_s(T′, p) with c_p,m (T′ − T) = L(T′)(q − q′), solved by Newton.
+q_s, L and the enhancement factor come from `humid_air`; condensate is
+liquid at or above 273.16 K and ice below (the stable phase), and it rains
+out at once. Sources: IFS Part III (equations); Emanuel, *Atmospheric
+Convection*, Oxford (1994), ch. 4 (isobaric condensation); Frierson, Held
+& Zurita-Gotor, *J. Atmos. Sci.* 63, 2548–2566 (2006) (large-scale
+condensation with immediate rain-out in a global model); Ullrich et al.,
+DCMIP-2016 test-case document (moist baroclinic wave humidity profile).
+
 ## Column physics hook
 `ColumnForcing` is the interface for physics that acts column by column
-(radiation, Held–Suarez, later moisture and the boundary layer). Given a
-column's latitude, longitude, σ levels, p_s, u, v and T it returns du/dt,
-dv/dt and dT/dt on the same levels; the core adds them to the momentum
-and thermodynamic equations at every RK4 stage. `forcing_power()` returns
-∫Σ(c_p Ṫ + u u̇ + v v̇)Δσ p_s dA/g, the rate at which the forcing changes
-total energy, so a coupled run can close its energy budget.
+(radiation, Held–Suarez, later the boundary layer and convection). It gets
+a `ColumnState` (model time, latitude, longitude, full and half σ, p_s,
+u, v, T, q and the layer heat capacity c_p,m) and adds du/dt, dv/dt,
+dT/dt and dq/dt; the core applies them at every RK4 stage at the stage
+time. `forcing_power()` returns
+∫Σ(c_p,m Ṫ + c_p(δ − 1)T q̇ + u u̇ + v v̇)Δσ p_s dA/g, the rate at which the
+forcing changes total energy, so a coupled run can close its budget.
+`map_columns` evaluates any per-column diagnostic on the current state.
+
+## Radiation
+`radiative_heating::RadiativeHeating` runs the column radiation of
+`worldsim-radiation` (see `docs/models/radiative-transfer.md`) in every
+column: p_{k+½} = σ_{k+½} p_s, layer heat capacity c_p,m, specific
+humidity q, prescribed surface skin temperature and surface albedo and
+emissivity, well-mixed gases and an ozone profile, and the exact time
+mean of the solar zenith angle over [t, t + averaging] from the Julian
+date of model time zero. Its heating dT/dt = (g/c_p,m)∂F_net/∂p deposits
+exactly the net flux absorbed between the top and the surface.
 
 ## Parameters
 None tuned. Test values (JW06): a = 6.371229 × 10⁶ m, Ω = 7.29212 × 10⁻⁵ s⁻¹,
@@ -82,6 +123,12 @@ the wind. Levels are processed in parallel.
 | JW06 baroclinic wave (perturbed), T21 L10, 2 days | mass and total energy invariants | 10⁻⁸, 10⁻⁷ | pass (1.1 × 10⁻¹⁰, 2.1 × 10⁻¹⁰) |
 | Uniform Newtonian relaxation through the hook, T10 L6, 2 days, Δt 3600/1800 s | exact T(t) = T_e + (T₀ − T_e)e^{−kt} at rest | 10⁻³ K, Δt order 3.7–4.4 | pass (4 × 10⁻⁸ K, order 4.03) |
 | Held–Suarez forcing on the JW06 state, T21 L10, 1 day | ΔE = ∫ forcing_power dt (trapezoid) | relative residual 10⁻⁴ | pass (1.8 × 10⁻⁷) |
+| Moist isothermal rest over a 3 km mountain, q = 0.01, 1 day | exact rest with T_v | max \|v\| < 10⁻⁹ m s⁻¹ | pass (9.7 × 10⁻¹²) |
+| Saturation adjustment, 285 K (liquid) and 250 K (ice), 800 hPa | exact saturation and enthalpy balance; linearised Clausius–Clapeyron limit | 10⁻¹³, 10⁻⁹; error order 1 in relative supersaturation | pass (orders 1.00) |
+| Moist JW06 wave with DCMIP-2016 q, no condensation, T21 L10, 2 days | mass, energy (c_p,m), water vapour | 10⁻⁸, 10⁻⁷, 10⁻⁸ | pass (1.2 × 10⁻¹⁰, 2.3 × 10⁻¹⁰, 1.1 × 10⁻¹⁰) |
+| Same wave from 95 % RH with condensation, 2 days | vapour + rain = initial; ΔE = condensation energy | 10⁻⁸, 10⁻⁸ | pass (1.4 × 10⁻¹⁰, 1.3 × 10⁻¹⁰) |
+| Radiation adapter (grey optics), T10 L8, dry and moist | forcing power = ∫ (net flux at top − net flux at surface) dA | 10⁻¹² relative | pass (1.5 × 10⁻¹⁶) |
+| Grey radiation over a diurnal cycle, T10 L8, Δt 30 min, 1 day | ΔE = ∫ forcing power dt (trapezoid) | 10⁻⁵ relative | pass (3.4 × 10⁻⁷) |
 | Held–Suarez T_eq | paper values: 315 K equator surface, 255 K pole surface, 200 K floor aloft | 10⁻⁶ K | pass |
 
 The JW06 balanced state itself is not band-limited (cos³φ), so at T21–T42
@@ -90,8 +137,16 @@ comparing the day-9 baroclinic wave with JW06's T85–T340 reference runs
 needs higher resolution than CI allows and is left as an offline check.
 
 ## Known limitations
-- Dry: no moisture yet. Radiation and surface fluxes plug in through
-  `ColumnForcing`; Held–Suarez is the only forcing provided so far.
+- Moisture is vapour only: no cloud water or ice, no re-evaporation of
+  falling rain, no convection scheme (at T21–T85 convection is sub-grid,
+  so moist runs need one before they are realistic in the tropics).
+  Rain leaves without reducing p_s (the mass sink, about 0.25 % of p_s per
+  25 mm, is ignored, as in most hydrostatic models). Spectral truncation
+  of q can produce small negative values near sharp gradients.
+- Radiation is wired, but its gas optics are grey until the radiation
+  crate's real gas optics land (same interface). The surface skin
+  temperature is prescribed: no surface energy budget, ocean coupling,
+  surface fluxes of heat, moisture or momentum, or boundary layer yet.
 - Pure σ levels (no hybrid σ–p); explicit RK4, so Δt is limited by the
   Lamb wave (~200 s at T42); a semi-implicit scheme is the usual remedy.
 - No horizontal diffusion: long turbulent runs need a scale-selective

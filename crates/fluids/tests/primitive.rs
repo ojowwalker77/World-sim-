@@ -1,8 +1,12 @@
 //! Verification of the hydrostatic primitive-equation dynamical core.
 
 use std::f64::consts::PI;
-use worldsim_fluids::primitive::{ColumnForcing, DryAir, HeldSuarez, PrimitiveEquations};
+use worldsim_fluids::primitive::{
+    saturation_adjustment, ColumnForcing, ColumnState, ColumnTendency, DryAir, HeldSuarez,
+    Moisture, PrimitiveEquations,
+};
 use worldsim_fluids::sphere::Planet;
+use worldsim_thermo::humid_air;
 use worldsim_units::prelude::*;
 use worldsim_units::si::{
     acceleration::meter_per_second_squared, angular_velocity::radian_per_second, length::meter,
@@ -248,21 +252,9 @@ fn mass_and_energy_are_conserved_by_a_growing_baroclinic_wave() {
 struct UniformRelaxation;
 
 impl ColumnForcing for UniformRelaxation {
-    fn tendencies(
-        &self,
-        _lat: f64,
-        _lon: f64,
-        sigma: &[f64],
-        _ps: f64,
-        _u: &[f64],
-        _v: &[f64],
-        t: &[f64],
-        _du: &mut [f64],
-        _dv: &mut [f64],
-        dt: &mut [f64],
-    ) {
-        for k in 0..sigma.len() {
-            dt[k] -= (t[k] - (200.0 + 80.0 * sigma[k])) / DAY;
+    fn tendencies(&self, col: &ColumnState, out: &mut ColumnTendency) {
+        for k in 0..col.sigma.len() {
+            out.dt[k] -= (col.t[k] - (200.0 + 80.0 * col.sigma[k])) / DAY;
         }
     }
 }
@@ -336,20 +328,29 @@ fn held_suarez_equilibrium_temperature_values() {
     // poles; at 50 hPa it hits the 200 K floor everywhere.
     let hs = HeldSuarez { kappa: R / CP };
     let col = |lat: f64, s: f64| {
-        let (mut du, mut dv, mut dt) = ([0.0], [0.0], [0.0]);
+        let (mut du, mut dv, mut dt, mut dq) = ([0.0], [0.0], [0.0], [0.0]);
         // With T = 0 the tendency is k_T T_eq; with σ = 1, k_T = k_s cos⁴φ + k_a(1 − cos⁴φ).
-        hs.tendencies(
+        let col = ColumnState {
+            time: 0.0,
             lat,
-            0.0,
-            &[s],
-            P0,
-            &[0.0],
-            &[0.0],
-            &[0.0],
-            &mut du,
-            &mut dv,
-            &mut dt,
-        );
+            lon: 0.0,
+            sigma: &[s],
+            sigma_half: &[0.0, 1.0],
+            ps: P0,
+            u: &[0.0],
+            v: &[0.0],
+            t: &[0.0],
+            q: &[0.0],
+            cp: &[CP],
+            gravity: G,
+        };
+        let mut out = ColumnTendency {
+            du: &mut du,
+            dv: &mut dv,
+            dt: &mut dt,
+            dq: &mut dq,
+        };
+        hs.tendencies(&col, &mut out);
         let c4 = lat.cos().powi(4);
         let w = ((s - 0.7) / 0.3_f64).max(0.0);
         let kt = 1.0 / (40.0 * DAY) + (1.0 / (4.0 * DAY) - 1.0 / (40.0 * DAY)) * w * c4;
@@ -360,4 +361,163 @@ fn held_suarez_equilibrium_temperature_values() {
     for lat in [-1.0, 0.0, 0.7] {
         assert!((col(lat, 0.05) - 200.0).abs() < 1e-9);
     }
+}
+
+#[test]
+fn moist_isothermal_atmosphere_at_rest_over_mountains_stays_at_rest() {
+    // With uniform q the virtual temperature T_v = T(1 + (1/ε − 1)q) is
+    // uniform, and p_s = p₀ exp(−Φ_s/(R T_v)) at rest is exact: the virtual
+    // temperature must enter the hydrostatic and pressure-gradient terms
+    // consistently for the rest state to survive.
+    let (t0, q0) = (250.0, 0.01);
+    let mv = Moisture::water_vapour().without_condensation();
+    let tv = t0 * (1.0 + (1.0 / mv.epsilon - 1.0) * q0);
+    let mut m = model(21, 10).with_moisture(mv);
+    let mountain = |lon: f64, lat: f64| {
+        let r2 = ((lon - PI).powi(2) + (lat - PI / 6.0).powi(2)) / (PI / 9.0).powi(2);
+        G * 3000.0 * (-r2).exp()
+    };
+    m.initialize(
+        |lon, lat| {
+            let phis = mountain(lon, lat);
+            [P0 * (-phis / (R * tv)).exp(), phis]
+        },
+        |_, _, _| [0.0, 0.0, t0],
+    );
+    m.initialize_humidity(|_, _, _| q0);
+    m.advance_to(secs(DAY), secs(600.0));
+    let mut umax: f64 = 0.0;
+    for k in 0..m.levels() {
+        let l = m.level(k);
+        for q in 0..l.u.len() {
+            umax = umax.max(l.u[q].hypot(l.v[q]));
+        }
+    }
+    eprintln!("moist isothermal rest over mountains, 1 day: max |v| = {umax:.2e} m/s");
+    assert!(umax < 1e-9, "{umax}");
+}
+
+#[test]
+fn saturation_adjustment_is_exact_and_matches_linear_theory() {
+    // The adjusted parcel is exactly saturated and satisfies the isobaric
+    // enthalpy balance; for small supersaturation s = q − q_s(T) the
+    // condensed amount tends to the linearised Clausius–Clapeyron result
+    // s/(1 + (L/c_p,m) dq_s/dT), with an error O(s²).
+    let mv = Moisture::water_vapour();
+    let p = 8.0e4;
+    for (t, ice) in [(285.0, false), (250.0, true)] {
+        let qs = |x: f64| humid_air::saturation_specific_humidity_si(x, p, ice);
+        let lat = |x: f64| {
+            if ice {
+                humid_air::latent_heat_sublimation_si(x)
+            } else {
+                humid_air::latent_heat_vaporization_si(x)
+            }
+        };
+        let dqs = (qs(t + 1e-3) - qs(t - 1e-3)) / 2e-3;
+        let (mut errs, mut sizes) = (Vec::new(), Vec::new());
+        for i in 0..4 {
+            let s = qs(t) * 0.02 / 2f64.powi(i);
+            sizes.push(s);
+            let q = qs(t) + s;
+            let cpm = (1.0 - q) * CP + q * mv.cp_vapour;
+            let (t1, q1) = saturation_adjustment(t, p, q, CP, mv.cp_vapour);
+            assert!((q1 / qs(t1) - 1.0).abs() < 1e-13, "{q1} {}", qs(t1));
+            let bal = cpm * (t1 - t) - lat(t1) * (q - q1);
+            assert!(bal.abs() < 1e-9 * lat(t1) * (q - q1), "{bal}");
+            let lin = s / (1.0 + lat(t) / cpm * dqs);
+            errs.push(((q - q1) - lin).abs() / lin);
+        }
+        let orders = observed_orders(&sizes, &errs);
+        eprintln!("saturation adjustment T = {t} K: rel errors {errs:?}, orders {orders:.2?}");
+        assert!(
+            errs[0] < 0.05 && orders.iter().all(|p| (0.9..1.2).contains(p)),
+            "{orders:?}"
+        );
+    }
+    // Unsaturated air is left alone.
+    let (t1, q1) = saturation_adjustment(290.0, 1e5, 1e-3, CP, mv.cp_vapour);
+    assert_eq!((t1, q1), (290.0, 1e-3));
+}
+
+/// DCMIP-2016 moist baroclinic wave humidity (Ullrich et al. 2016,
+/// DCMIP2016 test-case document, eq. for q): q₀ = 0.018,
+/// φ_w = 2π/9, p_w = 34 000 Pa, with p = σ p₀.
+fn dcmip_q(lat: f64, s: f64) -> f64 {
+    let (q0, phw, pw) = (0.018, 2.0 * PI / 9.0, 34_000.0);
+    let p = s * P0;
+    q0 * (-(lat / phw).powi(4)).exp() * (-((p - P0) / pw).powi(2)).exp()
+}
+
+fn moist_wave(mv: Moisture, q: impl Fn(f64, f64) -> f64 + Sync) -> PrimitiveEquations {
+    let mut m = model(21, 10).with_moisture(mv);
+    let (lc, pc) = (PI / 9.0, 2.0 * PI / 9.0);
+    m.initialize(
+        |_, lat| [P0, jw_phi(lat, 1.0)],
+        |lon, lat, s| {
+            let r = A
+                * (pc.sin() * lat.sin() + pc.cos() * lat.cos() * (lon - lc).cos())
+                    .clamp(-1.0, 1.0)
+                    .acos();
+            let up = (-(r / (A / 10.0)).powi(2)).exp();
+            [jw_u(lat, s) + up, 0.0, jw_t(lat, s)]
+        },
+    );
+    m.initialize_humidity(|_, lat, s| q(lat, s));
+    m
+}
+
+#[test]
+fn moist_adiabatic_wave_conserves_water_and_energy() {
+    // Without condensation the moist equations conserve mass, water vapour
+    // and total energy with c_p,m = c_p(1 + (δ − 1)q).
+    let mut m = moist_wave(Moisture::water_vapour().without_condensation(), dcmip_q);
+    let (m0, e0) = m.mass_and_energy();
+    let (w0, _, _) = m.water_budget();
+    let dt = m.stable_time_step(1.0);
+    m.advance_to(secs(2.0 * DAY), dt);
+    let (m1, e1) = m.mass_and_energy();
+    let (w1, _, _) = m.water_budget();
+    let (dm, de, dw) = ((m1 - m0) / m0, (e1 - e0) / e0, (w1 - w0) / w0);
+    eprintln!("moist wave, 2 days: mass {dm:.2e}, energy {de:.2e}, water {dw:.2e}");
+    assert!(
+        dm.abs() < 1e-8 && de.abs() < 1e-7 && dw.abs() < 1e-8,
+        "{dm} {de} {dw}"
+    );
+}
+
+#[test]
+fn condensing_wave_closes_water_and_energy_budgets() {
+    // With large-scale condensation, vapour lost equals rain, and the change
+    // of total energy equals what condensation added. The troposphere below
+    // σ = 0.3 starts at 95 % relative humidity so that the wave's ascent
+    // condenses within the run.
+    let rh = |lat: f64, s: f64| {
+        if s < 0.3 {
+            0.0
+        } else {
+            let t = jw_t(lat, s);
+            0.95 * humid_air::saturation_specific_humidity_si(t, s * P0, t < 273.16)
+        }
+    };
+    let mut m = moist_wave(Moisture::water_vapour(), rh);
+    let (_, e0) = m.mass_and_energy();
+    let (w0, _, _) = m.water_budget();
+    let dt = m.stable_time_step(1.0);
+    m.advance_to(secs(2.0 * DAY), dt);
+    let (_, e1) = m.mass_and_energy();
+    let (w1, rain, de_cond) = m.water_budget();
+    let water = (w1 + rain - w0) / w0;
+    let energy = (e1 - e0 - de_cond) / e0;
+    eprintln!(
+        "condensing wave, 2 days: rain {:.3e} kg ({:.2} % of vapour), water residual {water:.2e}, \
+         condensation energy {de_cond:.3e} J, energy residual {energy:.2e}",
+        rain,
+        100.0 * rain / w0
+    );
+    assert!(rain > 0.0 && de_cond > 0.0);
+    assert!(
+        water.abs() < 1e-8 && energy.abs() < 1e-8,
+        "{water} {energy}"
+    );
 }

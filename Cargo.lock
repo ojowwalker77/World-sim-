@@ -242,8 +242,10 @@ dependencies = [
 name = "worldsim-coupling"
 version = "0.1.0"
 dependencies = [
+ "worldsim-chemistry",
  "worldsim-constants",
  "worldsim-fluids",
+ "worldsim-integrate",
  "worldsim-solids",
  "worldsim-thermo",
  "worldsim-units",
@@ -257,6 +259,7 @@ dependencies = [
  "rayon",
  "rustfft",
  "worldsim-constants",
+ "worldsim-radiation",
  "worldsim-thermo",
  "worldsim-units",
  "worldsim-verify",
@@ -275,6 +278,16 @@ version = "0.1.0"
 dependencies = [
  "worldsim-constants",
  "worldsim-integrate",
+ "worldsim-units",
+ "worldsim-verify",
+]
+
+[[package]]
+name = "worldsim-radiation"
+version = "0.1.0"
+dependencies = [
+ "num-complex",
+ "worldsim-constants",
  "worldsim-units",
  "worldsim-verify",
 ]
