@@ -375,8 +375,9 @@ struct State {
     temp: Vec<Vec<C64>>,
     /// Specific humidity per level; empty for dry air.
     q: Vec<Vec<C64>>,
-    /// Cloud liquid water per level; empty without clouds.
-    cloud: Vec<Vec<C64>>,
+    /// Condensate per species (cloud liquid, then cloud ice when the
+    /// microphysics has ice) and level; empty without clouds.
+    cloud: Vec<Vec<Vec<C64>>>,
     lnps: Vec<C64>,
 }
 
@@ -389,7 +390,12 @@ impl State {
             delta: g(&self.delta, &k.delta),
             temp: g(&self.temp, &k.temp),
             q: g(&self.q, &k.q),
-            cloud: g(&self.cloud, &k.cloud),
+            cloud: self
+                .cloud
+                .iter()
+                .zip(&k.cloud)
+                .map(|(a, b)| g(a, b))
+                .collect(),
             lnps: f(&self.lnps, &k.lnps),
         }
     }
@@ -410,6 +416,8 @@ pub struct LevelGrid {
     pub humidity: Vec<f64>,
     /// Cloud liquid water q_c, kg kg⁻¹ (zero without clouds).
     pub cloud_water: Vec<f64>,
+    /// Cloud ice q_i, kg kg⁻¹ (zero without ice microphysics).
+    pub cloud_ice: Vec<f64>,
 }
 
 /// Global hydrostatic dynamical core in σ coordinates.
@@ -556,8 +564,9 @@ impl PrimitiveEquations {
     pub fn with_moisture(mut self, moisture: Moisture) -> Self {
         let zero = vec![C64::new(0.0, 0.0); self.sht.len()];
         self.state.q = vec![zero; self.levels()];
-        if moisture.clouds.is_some() {
-            self.state.cloud = self.state.q.clone();
+        if let Some(c) = moisture.clouds {
+            let species = if c.ice.is_some() { 2 } else { 1 };
+            self.state.cloud = vec![self.state.q.clone(); species];
         }
         self.moisture = Some(moisture);
         self
@@ -868,14 +877,13 @@ impl PrimitiveEquations {
             delta: Vec<f64>,
             temp: Vec<f64>,
             q: Vec<f64>,
-            qc: Vec<f64>,
+            qc: Vec<Vec<f64>>,
             tv: Vec<f64>,
             dd: Vec<f64>,
             vgl: Vec<f64>,
         }
         let (virt, dcp) = self.moist_factors();
         let moist = self.moisture.is_some();
-        let cloudy = !s.cloud.is_empty();
         let lv: Vec<Lv> = (0..nk)
             .into_par_iter()
             .map(|k| {
@@ -890,11 +898,7 @@ impl PrimitiveEquations {
                 } else {
                     vec![0.0; size]
                 };
-                let qc = if cloudy {
-                    sht.synthesis(&s.cloud[k])
-                } else {
-                    Vec::new()
-                };
+                let qc: Vec<Vec<f64>> = s.cloud.iter().map(|c| sht.synthesis(&c[k])).collect();
                 let tv = (0..size).map(|i| temp[i] * (1.0 + virt * q[i])).collect();
                 let vgl: Vec<f64> = (0..size)
                     .map(|q| (u[q] * gx[q] + v[q] * gy[q]) / one_minus_mu2[q])
@@ -954,7 +958,7 @@ impl PrimitiveEquations {
                 1 => lv[j].v[q],
                 2 => lv[j].temp[q],
                 3 => lv[j].q[q],
-                _ => lv[j].qc[q],
+                w => lv[j].qc[w - 4][q],
             }
         };
         let vadv = |which: usize, k: usize, q: usize| -> f64 {
@@ -983,7 +987,7 @@ impl PrimitiveEquations {
         };
         let forced = forced_all.as_ref().map(|(f, _)| f);
         #[allow(clippy::type_complexity)]
-        let out: Vec<(Vec<C64>, Vec<C64>, Vec<C64>, Vec<C64>, Vec<C64>)> = (0..nk)
+        let out: Vec<(Vec<C64>, Vec<C64>, Vec<C64>, Vec<C64>, Vec<Vec<C64>>)> = (0..nk)
             .into_par_iter()
             .map(|k| {
                 let l = &lv[k];
@@ -1045,19 +1049,21 @@ impl PrimitiveEquations {
                 } else {
                     Vec::new()
                 };
-                // Cloud water: advected like q, no forcing.
-                let dqc = if cloudy {
-                    let cu: Vec<f64> = (0..size).map(|q| l.u[q] * l.qc[q]).collect();
-                    let cv: Vec<f64> = (0..size).map(|q| l.v[q] * l.qc[q]).collect();
-                    let csrc: Vec<f64> = (0..size)
-                        .map(|q| l.qc[q] * l.delta[q] - vadv(4, k, q))
+                // Condensate: advected like q, no forcing.
+                let dqc: Vec<Vec<C64>> =
+                    l.qc.iter()
+                        .enumerate()
+                        .map(|(sp, c)| {
+                            let cu: Vec<f64> = (0..size).map(|q| l.u[q] * c[q]).collect();
+                            let cv: Vec<f64> = (0..size).map(|q| l.v[q] * c[q]).collect();
+                            let csrc: Vec<f64> = (0..size)
+                                .map(|q| c[q] * l.delta[q] - vadv(4 + sp, k, q))
+                                .collect();
+                            let adv = sht.divergence_form(&cu, &cv, a);
+                            let src = sht.analysis(&csrc);
+                            src.iter().zip(&adv).map(|(x, y)| x - y).collect()
+                        })
                         .collect();
-                    let adv = sht.divergence_form(&cu, &cv, a);
-                    let src = sht.analysis(&csrc);
-                    src.iter().zip(&adv).map(|(x, y)| x - y).collect()
-                } else {
-                    Vec::new()
-                };
                 (dz, dd, dt, dq, dqc)
             })
             .collect();
@@ -1065,7 +1071,7 @@ impl PrimitiveEquations {
         let mut delta = Vec::with_capacity(nk);
         let mut temp = Vec::with_capacity(nk);
         let mut q = Vec::new();
-        let mut cloud = Vec::new();
+        let mut cloud: Vec<Vec<Vec<C64>>> = vec![Vec::with_capacity(nk); s.cloud.len()];
         for (z, d, t, w, c) in out {
             zeta.push(z);
             delta.push(d);
@@ -1073,8 +1079,8 @@ impl PrimitiveEquations {
             if moist {
                 q.push(w);
             }
-            if cloudy {
-                cloud.push(c);
+            for (sp, x) in c.into_iter().enumerate() {
+                cloud[sp].push(x);
             }
         }
         (
@@ -1229,7 +1235,9 @@ impl PrimitiveEquations {
                 .map(|k| sht.synthesis(&f[k]))
                 .collect()
         };
-        let (t0, q0, c0) = (syn(&st.temp), syn(&st.q), syn(&st.cloud));
+        let (t0, q0) = (syn(&st.temp), syn(&st.q));
+        let c0: Vec<Vec<Vec<f64>>> = st.cloud.iter().map(syn).collect();
+        let ns = c0.len();
         let results: Vec<_> = (0..ps.len())
             .into_par_iter()
             .map(|i| {
@@ -1237,7 +1245,12 @@ impl PrimitiveEquations {
                 let dp: Vec<f64> = self.dsig.iter().map(|d| d * ps[i]).collect();
                 let mut t: Vec<f64> = (0..nk).map(|k| t0[k][i]).collect();
                 let mut q: Vec<f64> = (0..nk).map(|k| q0[k][i]).collect();
-                let mut c: Vec<f64> = (0..nk).map(|k| c0[k][i]).collect();
+                let mut c: Vec<f64> = (0..nk).map(|k| c0[0][k][i]).collect();
+                let mut ci: Vec<f64> = if ns > 1 {
+                    (0..nk).map(|k| c0[1][k][i]).collect()
+                } else {
+                    Vec::new()
+                };
                 let out = micro.column(
                     &MicrophysicsColumn {
                         p: &p,
@@ -1252,6 +1265,7 @@ impl PrimitiveEquations {
                     &mut t,
                     &mut q,
                     &mut c,
+                    &mut ci,
                 );
                 // Change of Σ c_p,m T Δp/g (the energy of mass_and_energy).
                 let mut heat = 0.0;
@@ -1260,12 +1274,13 @@ impl PrimitiveEquations {
                     let after = (1.0 + dcp * q[k]) * t[k];
                     heat += cpd * (after - before) * dp[k] / g;
                 }
-                (t, q, c, out, heat)
+                (t, q, [c, ci], out, heat)
             })
             .collect();
         let size = ps.len();
         let mut heat = vec![0.0; size];
-        let mut inc = vec![[vec![0.0; size], vec![0.0; size], vec![0.0; size]]; nk];
+        // Per level: increments of T, q, then each condensate species.
+        let mut inc = vec![vec![vec![0.0; size]; 2 + ns]; nk];
         for (i, (t, q, c, out, e)) in results.into_iter().enumerate() {
             heat[i] = e;
             self.rain[i] += (out.rain + out.snow) * h;
@@ -1274,26 +1289,32 @@ impl PrimitiveEquations {
             for k in 0..nk {
                 inc[k][0][i] = t[k] - t0[k][i];
                 inc[k][1][i] = q[k] - q0[k][i];
-                inc[k][2][i] = c[k] - c0[k][i];
+                for sp in 0..ns {
+                    inc[k][2 + sp][i] = c[sp][k] - c0[sp][k][i];
+                }
             }
         }
-        let spec: Vec<[Vec<C64>; 3]> = inc
+        let spec: Vec<Vec<Vec<C64>>> = inc
             .par_iter()
-            .map(|[a, b, c]| [sht.analysis(a), sht.analysis(b), sht.analysis(c)])
+            .map(|f| f.iter().map(|x| sht.analysis(x)).collect())
             .collect();
         // What the truncation to the spectral state adds: water and
         // c_p,m T of the truncated minus the grid-point increments.
         let per_level: Vec<(Vec<f64>, Vec<f64>)> = (0..nk)
             .into_par_iter()
             .map(|k| {
-                let [a, b, c] = &spec[k];
-                let (ta, qa, ca) = (sht.synthesis(a), sht.synthesis(b), sht.synthesis(c));
-                let [dt, dq, dc] = &inc[k];
+                let back: Vec<Vec<f64>> = spec[k].iter().map(|x| sht.synthesis(x)).collect();
+                let (ta, qa) = (&back[0], &back[1]);
+                let (dt, dq) = (&inc[k][0], &inc[k][1]);
                 let mut w = vec![0.0; size];
                 let mut e = vec![0.0; size];
                 for i in 0..size {
                     let m = ps[i] * self.dsig[k] / g;
-                    w[i] = (qa[i] + ca[i] - dq[i] - dc[i]) * m;
+                    let mut dw = qa[i] - dq[i];
+                    for sp in 0..ns {
+                        dw += back[2 + sp][i] - inc[k][2 + sp][i];
+                    }
+                    w[i] = dw * m;
                     let spectral = (1.0 + dcp * (q0[k][i] + qa[i])) * (t0[k][i] + ta[i]);
                     let grid = (1.0 + dcp * (q0[k][i] + dq[i])) * (t0[k][i] + dt[i]);
                     e[i] = cpd * (spectral - grid) * m;
@@ -1311,15 +1332,17 @@ impl PrimitiveEquations {
         let a2 = self.planet.radius * self.planet.radius;
         self.defect[0] += sht.integrate(&dw) * a2;
         self.defect[1] += sht.integrate(&de) * a2;
-        for (k, [a, b, c]) in spec.into_iter().enumerate() {
-            for (x, y) in self.state.temp[k].iter_mut().zip(&a) {
+        for (k, f) in spec.into_iter().enumerate() {
+            for (x, y) in self.state.temp[k].iter_mut().zip(&f[0]) {
                 *x += y;
             }
-            for (x, y) in self.state.q[k].iter_mut().zip(&b) {
+            for (x, y) in self.state.q[k].iter_mut().zip(&f[1]) {
                 *x += y;
             }
-            for (x, y) in self.state.cloud[k].iter_mut().zip(&c) {
-                *x += y;
+            for sp in 0..ns {
+                for (x, y) in self.state.cloud[sp][k].iter_mut().zip(&f[2 + sp]) {
+                    *x += y;
+                }
             }
         }
         self.latent += self.sht.integrate(&heat) * a2;
@@ -1339,13 +1362,22 @@ impl PrimitiveEquations {
     /// Total cloud liquid water ∫ Σ_k q_c,k Δσ_k p_s dA / g, kg (zero
     /// without clouds).
     pub fn cloud_water(&self) -> f64 {
-        if self.state.cloud.is_empty() {
+        self.condensate_mass(0)
+    }
+
+    /// Total cloud ice ∫ Σ_k q_i,k Δσ_k p_s dA / g, kg (zero without ice).
+    pub fn cloud_ice(&self) -> f64 {
+        self.condensate_mass(1)
+    }
+
+    fn condensate_mass(&self, species: usize) -> f64 {
+        if self.state.cloud.len() <= species {
             return 0.0;
         }
         let ps = self.surface_pressure();
         let mut w = vec![0.0; ps.len()];
         for k in 0..self.levels() {
-            let c = self.sht.synthesis(&self.state.cloud[k]);
+            let c = self.sht.synthesis(&self.state.cloud[species][k]);
             for i in 0..ps.len() {
                 w[i] += c[i] * ps[i] * self.dsig[k];
             }
@@ -1417,10 +1449,13 @@ impl PrimitiveEquations {
             } else {
                 vec![0.0; nlon * sht.nlat()]
             },
-            cloud_water: if self.state.cloud.is_empty() {
-                vec![0.0; nlon * sht.nlat()]
-            } else {
-                sht.synthesis(&self.state.cloud[k])
+            cloud_water: match self.state.cloud.first() {
+                Some(c) => sht.synthesis(&c[k]),
+                None => vec![0.0; nlon * sht.nlat()],
+            },
+            cloud_ice: match self.state.cloud.get(1) {
+                Some(c) => sht.synthesis(&c[k]),
+                None => vec![0.0; nlon * sht.nlat()],
             },
         }
     }

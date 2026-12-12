@@ -1,7 +1,7 @@
 //! Verification of the hydrostatic primitive-equation dynamical core.
 
 use std::f64::consts::PI;
-use worldsim_fluids::clouds::WarmRain;
+use worldsim_fluids::clouds::{SimpleIce, WarmRain};
 use worldsim_fluids::primitive::{
     saturation_adjustment, ColumnForcing, ColumnState, ColumnTendency, DryAir, HeldSuarez,
     Moisture, PrimitiveEquations, SurfaceExchange,
@@ -572,6 +572,44 @@ fn cloudy_wave_closes_water_and_energy_budgets() {
     // left here is the spectral transport of the rough, intermittent q and
     // q_c fields (1.6e-10 for the same q without condensation), bounded as
     // pre-registered in docs/models/clouds.md.
+    assert!(
+        water.abs() < 1e-5 && energy.abs() < 1e-5,
+        "{water} {energy}"
+    );
+}
+
+#[test]
+fn icy_wave_closes_water_and_energy_budgets() {
+    // As the cloudy wave, with cloud ice and snow: vapour + cloud liquid +
+    // cloud ice + precipitation − truncation defect is conserved.
+    let rh = |lat: f64, s: f64| {
+        if s < 0.3 {
+            0.0
+        } else {
+            let t = jw_t(lat, s);
+            humid_air::saturation_specific_humidity_si(t, s * P0, t < 273.16)
+        }
+    };
+    let mv =
+        Moisture::water_vapour().with_clouds(WarmRain::default().with_ice(SimpleIce::default()));
+    let mut m = moist_wave(mv, rh);
+    let (_, e0) = m.mass_and_energy();
+    let (w0, _, _) = m.water_budget();
+    let dt = m.stable_time_step(1.0);
+    m.advance_to(secs(2.0 * DAY), dt);
+    let (_, e1) = m.mass_and_energy();
+    let (w1, fallen, de) = m.water_budget();
+    let (liquid, ice) = (m.cloud_water(), m.cloud_ice());
+    let (dw, dde) = m.projection_defect();
+    let water = (w1 + liquid + ice + fallen - dw - w0) / w0;
+    let energy = (e1 - e0 - de - dde) / e0;
+    let snow: f64 = m.surface_exchange().iter().map(|x| x.snow).sum();
+    eprintln!(
+        "icy wave, 2 days: cloud liquid {liquid:.3e} kg, cloud ice {ice:.3e} kg, \
+         precipitation {fallen:.3e} kg, residual: water {water:.2e}, energy {energy:.2e}"
+    );
+    assert!(liquid > 0.0 && ice > 0.0 && fallen > 0.0 && snow > 0.0);
+    // Same pre-registered bound as the warm-cloud wave (docs/models/clouds.md).
     assert!(
         water.abs() < 1e-5 && energy.abs() < 1e-5,
         "{water} {energy}"
