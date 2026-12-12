@@ -187,6 +187,40 @@ and exactly imposed boundary mass fluxes the interior error is 8 × 10⁻⁶ and
 falls as Δt² (8.1, 2.0, 0.5 × 10⁻⁶ for CFL 0.45, 0.225, 0.1125); the two
 boundary cells keep errors of a few 10⁻⁴, also falling as Δt².
 
+## Laboratory validation: dam break over a Gaussian obstacle (UCO flume)
+Measured free-surface profiles from the University of Córdoba flume
+(Cantero-Chinchilla & Castro-Orgaz, Zenodo doi:10.5281/zenodo.10527310,
+CC BY 4.0; *Sci. Data* 11, 313, 2024, doi:10.1038/s41597-024-03135-0).
+A 15 m flume, 0.405 m wide, residual bed slope 0.0015, a Gaussian hump
+z = 0.209 exp(−½((x − 6.56)/0.254)²) m, a cantilever end section beyond
+x = 9.634 m (paper eq. 1, L = 15 m), and a rapid-release sluice gate at
+x = 9.275 m. The bed equations reproduce the published bed points to 2.7 mm.
+Profiles digitised from video every 1 s (pixel 1.3 mm), extracted to
+`crates/fluids/tests/data/uco_dam_break.csv` by
+`tools/fluids/fetch_uco_dam_break.py`.
+
+Set-up, fixed before any comparison: 1-D (one cell across), Δx = 1 cm;
+Manning n = 0.01 s m⁻¹ᐟ³ for the whole flume, the value the dataset's
+authors recommend for model validation; still water at the depths of
+Table 3 at t = 0 (upstream level from the depth at x = 8.962 m, downstream
+from x = 9.731 m, a flat surface in each reach), gate removed instantly at
+t = 0 (it opens in 0.16 s); closed inlet wall at x = 0; outlet open (free
+overfall) for experiments 1–3 (tailgate fully open), wall for 5–8 (tailgate
+closed). Experiment 4 is left out: its initial level upstream of the
+obstacle is not given. Only t = 1 … 5 s is compared: the inlet tank (wider
+than the flume, not modelled) reflects the rarefaction back into the
+measured windows only after that (≥ 5.2 s for the deepest reservoir).
+
+Pre-registered tolerances: for each experiment, the mean over t = 1 … 5 s
+of the RMS free-surface error, divided by the initial upstream depth h₀, is
+≤ 5 %, and no single snapshot exceeds 10 %. The model's own discretisation
+error must be negligible: halving Δx (2 cm → 1 cm) changes that score by
+< 0.5 % of h₀.
+
+| Experiment | h₀ upstream, downstream | Outlet | mean RMS / h₀ | worst snapshot | Status |
+| --- | --- | --- | --- | --- | --- |
+| results | | | | | pending |
+
 ## Known limitations
 - No laboratory or field benchmark yet (candidates: Soares-Frazão & Zech
   2007 dam break past an isolated building; Soares-Frazão & Zech 2008
