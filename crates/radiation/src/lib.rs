@@ -28,6 +28,7 @@
 //! Model cards: `docs/models/radiative-transfer.md`,
 //! `docs/models/gas-absorption.md`.
 
+pub mod ckd_model;
 pub mod column;
 pub mod continua;
 pub mod continuum;
