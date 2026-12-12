@@ -187,6 +187,36 @@ and exactly imposed boundary mass fluxes the interior error is 8 × 10⁻⁶ and
 falls as Δt² (8.1, 2.0, 0.5 × 10⁻⁶ for CFL 0.45, 0.225, 0.1125); the two
 boundary cells keep errors of a few 10⁻⁴, also falling as Δt².
 
+## Rain and exchange with the ground
+Rain at rate R(x, y) (m s⁻¹ of water depth) is a mass source in the
+continuity equation, ∂h/∂t + ∇·(h**u**) = R, with no momentum source: rain
+falls vertically and brings no horizontal momentum (so it slows the water
+it lands on). It is added to the mass tendency inside each Runge–Kutta
+stage. While it rains the step also obeys Δt √(g R_max Δt) Σ 1/Δ ≤ CFL, so
+the gravity waves of water just rained onto dry ground stay resolved.
+`add_water` exchanges depth with the ground (infiltration, exfiltration)
+between steps: removal is limited to the water present and takes its own
+momentum along; additions carry none. Both enter the volume ledger.
+
+Verification, pre-registered: rain R = 50 mm h⁻¹ falling from t = 0 on a
+dry impervious plane, L = 100 m, slope S = 0.01, Manning n = 0.03, open
+outlet, Δx = 1 m. The kinematic-wave solution (Woolhiser & Liggett,
+*Water Resour. Res.* 3(3), 753–771, 1967; solution by characteristics as in
+the WEPP technical documentation, USDA-ARS 1995, ch. 4, eqs. 4.4.1–4.4.10,
+retrieved 2026-12-12): with q = α h^{5/3}, α = √S/n, the outlet depth is
+R t until the equilibrium time t_e = (L/(α R^{2/3}))^{3/5} = 673 s, then
+steady at discharge R L. The kinematic number k = S L/(h_n F_n²) ≈ 450, so
+the full equations should differ from it by well under 1 % (Woolhiser &
+Liggett: kinematic flow holds for k ≳ 10–20). Tolerances: outlet discharge
+averaged over 10 s windows from 0 to 1500 s, relative L1 error ≤ 3 %;
+discharge at 1500 s within 0.5 % of R L; volume ledger (stored = rain −
+outflow) closes to 10⁻¹² relative.
+
+| Test | Reference | Tolerance | Status |
+| --- | --- | --- | --- |
+| Rain on an impervious plane, rising hydrograph | kinematic wave (Woolhiser & Liggett 1967) | L1 ≤ 3 %; equilibrium ≤ 0.5 %; ledger 10⁻¹² | pending |
+| `add_water`: removal limited to the water present, momentum, ledger | exact | exact | pending |
+
 ## Laboratory validation: dam break over a Gaussian obstacle (UCO flume)
 Measured free-surface profiles from the University of Córdoba flume
 (Cantero-Chinchilla & Castro-Orgaz, Zenodo doi:10.5281/zenodo.10527310,

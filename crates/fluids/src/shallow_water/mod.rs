@@ -167,6 +167,11 @@ pub struct ShallowWater {
     /// Manning n per padded cell, s m^{-1/3}.
     manning: Vec<f64>,
     friction: bool,
+    /// Rain rate per padded cell, m s⁻¹ of water depth (≥ 0).
+    rain: Vec<f64>,
+    raining: bool,
+    /// Volume added by rain and [`add_water`](Self::add_water) (net), m³.
+    source_volume: f64,
     u: Fields,
     t: f64,
     last_dt: f64,
@@ -231,6 +236,9 @@ impl ShallowWater {
             last_dt: 0.0,
             residual: f64::INFINITY,
             inflow_volume: 0.0,
+            rain: vec![0.0; len],
+            raining: false,
+            source_volume: 0.0,
         }
     }
 
@@ -315,6 +323,7 @@ impl ShallowWater {
         self.last_dt = 0.0;
         self.residual = f64::INFINITY;
         self.inflow_volume = 0.0;
+        self.source_volume = 0.0;
     }
 
     /// Still water up to the surface elevation `level` wherever the bed is
@@ -364,6 +373,81 @@ impl ShallowWater {
     /// [`set_state`](Self::set_state) (negative if more left than entered).
     pub fn boundary_inflow(&self) -> Volume {
         Volume::new::<cubic_meter>(self.inflow_volume)
+    }
+
+    /// Net volume added through the bed and the sky since
+    /// [`set_state`](Self::set_state): rain plus [`add_water`](Self::add_water)
+    /// (negative when more was removed, e.g. by infiltration).
+    pub fn source_volume(&self) -> Volume {
+        Volume::new::<cubic_meter>(self.source_volume)
+    }
+
+    /// Rain rate from `f(x, y)` at cell centres, m s⁻¹ of water depth
+    /// (≥ 0; 1 mm/h = 2.78 × 10⁻⁷ m s⁻¹). It enters the mass equation as a
+    /// source inside each Runge–Kutta stage and brings no horizontal
+    /// momentum (rain falls vertically), so it slows the water it lands on.
+    pub fn set_rain(&mut self, f: impl Fn(f64, f64) -> f64) {
+        let mut any = false;
+        for j in 0..self.ny {
+            for i in 0..self.nx {
+                let (x, y) = self.centre(i, j);
+                let r = f(x, y);
+                assert!(r >= 0.0 && r.is_finite(), "rain rate must be ≥ 0");
+                any |= r > 0.0;
+                let k = self.idx(i, j);
+                self.rain[k] = r;
+            }
+        }
+        self.raining = any;
+    }
+
+    /// Water depth of every cell, m, row-major `j * nx + i` (what an
+    /// exchange with the ground can draw on).
+    pub fn depths(&self) -> Vec<f64> {
+        let mut d = Vec::with_capacity(self.nx * self.ny);
+        for j in 0..self.ny {
+            for i in 0..self.nx {
+                d.push(self.u.h[self.idx(i, j)]);
+            }
+        }
+        d
+    }
+
+    /// Adds `change[j * nx + i]` m of water to each cell at once (negative
+    /// removes it, e.g. infiltration into the ground); returns the change
+    /// actually made. Removal is limited to the water present. Added water
+    /// carries no horizontal momentum; removed water takes its own share of
+    /// momentum with it (velocity unchanged). The volume enters
+    /// [`source_volume`](Self::source_volume).
+    pub fn add_water(&mut self, change: &[f64]) -> Vec<f64> {
+        assert_eq!(change.len(), self.nx * self.ny, "one value per cell");
+        let mut done = Vec::with_capacity(change.len());
+        let mut net = 0.0;
+        for j in 0..self.ny {
+            for i in 0..self.nx {
+                let k = self.idx(i, j);
+                let c = change[j * self.nx + i];
+                assert!(c.is_finite(), "water change must be finite");
+                let h = self.u.h[k];
+                let applied = c.max(-h);
+                let hn = h + applied;
+                if applied < 0.0 {
+                    let f = if h > 0.0 { hn / h } else { 0.0 };
+                    self.u.hu[k] *= f;
+                    self.u.hv[k] *= f;
+                }
+                self.u.h[k] = hn;
+                if hn <= self.dry {
+                    self.u.hu[k] = 0.0;
+                    self.u.hv[k] = 0.0;
+                }
+                net += applied;
+                done.push(applied);
+            }
+        }
+        self.source_volume += net * self.dx * self.dy;
+        self.residual = f64::INFINITY;
+        done
     }
 
     /// Steady-state residual of the last step: the largest of
@@ -471,11 +555,35 @@ impl ShallowWater {
 
     fn dt_from_speeds(&self, ax: f64, ay: f64) -> f64 {
         let rate = ax / self.dx + ay / self.dy;
-        if rate > 0.0 {
+        let mut dt = if rate > 0.0 {
             self.cfl / rate
         } else {
             f64::INFINITY
+        };
+        if self.raining {
+            // Rain can raise still or dry cells to a depth h = R Δt within
+            // the step, with gravity waves at √(g R Δt) that the speeds
+            // above do not yet see: also require
+            // Δt √(g R_max Δt) Σ 1/Δ ≤ CFL.
+            let r_max = self.rain.iter().cloned().fold(0.0, f64::max);
+            let (sx, sy) = self.inert_axes();
+            let inv = if sx { 0.0 } else { 1.0 / self.dx } + if sy { 0.0 } else { 1.0 / self.dy };
+            if inv > 0.0 {
+                dt = dt.min((self.cfl / ((self.g * r_max).sqrt() * inv)).powf(2.0 / 3.0));
+            }
         }
+        dt
+    }
+
+    /// Whether the x and y sweeps are skipped (one cell between walls).
+    fn inert_axes(&self) -> (bool, bool) {
+        let inert = |n: usize, a: Boundary, b: Boundary| {
+            n == 1 && a == Boundary::Wall && b == Boundary::Wall
+        };
+        (
+            inert(self.nx, self.bc[0], self.bc[1]),
+            inert(self.ny, self.bc[2], self.bc[3]),
+        )
     }
 
     /// One Strang step: friction ½Δt, SSP-RK2 Δt, friction ½Δt. Δt is
@@ -523,6 +631,15 @@ impl ShallowWater {
             self.apply_friction(&mut s2, 0.5 * dt);
         }
         self.inflow_volume += 0.5 * dt * (fb0 + fb1);
+        if self.raining {
+            let mut r = 0.0;
+            for j in 0..self.ny {
+                for i in 0..self.nx {
+                    r += self.rain[self.idx(i, j)];
+                }
+            }
+            self.source_volume += dt * r * self.dx * self.dy;
+        }
         let mut res: f64 = 0.0;
         for j in 0..self.ny {
             for i in 0..self.nx {
@@ -940,11 +1057,7 @@ impl ShallowWater {
         // A direction one cell wide between two walls carries no flux: the
         // mirrored ghost states give exactly zero tendency there, so the
         // sweep is skipped (it would only add a spurious CFL constraint).
-        let inert = |n: usize, a: Boundary, b: Boundary| {
-            n == 1 && a == Boundary::Wall && b == Boundary::Wall
-        };
-        let skip_x = inert(nx, self.bc[0], self.bc[1]);
-        let skip_y = inert(ny, self.bc[2], self.bc[3]);
+        let (skip_x, skip_y) = self.inert_axes();
         // x-sweeps along rows.
         let rows: Vec<LineRhs> = (0..if skip_x { 0 } else { ny })
             .into_par_iter()
@@ -999,6 +1112,13 @@ impl ShallowWater {
             }
             if self.bc[2] != Boundary::Periodic {
                 inflow += col.boundary_mass_flux[0] * self.dx - col.boundary_mass_flux[1] * self.dx;
+            }
+        }
+        if self.raining {
+            for j in 0..ny {
+                for i in 0..nx {
+                    out[j * nx + i][0] += self.rain[self.idx(i, j)];
+                }
             }
         }
         (out, ax, ay, inflow)
