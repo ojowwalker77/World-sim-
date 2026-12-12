@@ -118,6 +118,32 @@ pub struct SoilThermal {
     pub dry_density: f64,
 }
 
+impl SoilThermal {
+    /// Thermal conductivity (W m⁻¹ K⁻¹) with volumetric liquid water
+    /// `theta_liq` and ice `theta_ice` at `t` K: Johansen's method as given
+    /// by Farouki (1981), with the frozen Kersten number when any ice is
+    /// present. Water and ice conductivities from IAPWS (R15-11 at the
+    /// melting point or above, 612/T for ice).
+    pub fn conductivity(&self, theta_liq: f64, theta_ice: f64, t: f64) -> f64 {
+        let sr = ((theta_liq + theta_ice) / self.porosity).min(1.0);
+        if sr <= 1e-7 {
+            return self.dry_conductivity;
+        }
+        let fl = theta_liq / (theta_liq + theta_ice);
+        let lw = seawater_thermal_conductivity_si(0.0, t, P0);
+        let li = ice_ih_thermal_conductivity_si(t.min(273.16));
+        let lsat = self.solid_conductivity.powf(1.0 - self.porosity)
+            * lw.powf(fl * self.porosity)
+            * li.powf((1.0 - fl) * self.porosity);
+        let ke = if theta_ice > 0.0 {
+            sr
+        } else {
+            (sr.log10() + 1.0).max(0.0)
+        };
+        ke * lsat + (1.0 - ke) * self.dry_conductivity
+    }
+}
+
 fn water_volume(t: f64) -> f64 {
     gibbs_si(0.0, t, P0).g_p
 }
@@ -221,23 +247,7 @@ impl SoilTexture {
         theta_ice: f64,
         t: f64,
     ) -> Result<f64, SurfaceError> {
-        let th = self.thermal(z);
-        let sr = ((theta_liq + theta_ice) / th.porosity).min(1.0);
-        if sr <= 1e-7 {
-            return Ok(th.dry_conductivity);
-        }
-        let fl = theta_liq / (theta_liq + theta_ice);
-        let lw = seawater_thermal_conductivity_si(0.0, t, P0);
-        let li = ice_ih_thermal_conductivity_si(t.min(273.16));
-        let lsat = th.solid_conductivity.powf(1.0 - th.porosity)
-            * lw.powf(fl * th.porosity)
-            * li.powf((1.0 - fl) * th.porosity);
-        let ke = if theta_ice > 0.0 {
-            sr
-        } else {
-            (sr.log10() + 1.0).max(0.0)
-        };
-        Ok(ke * lsat + (1.0 - ke) * th.dry_conductivity)
+        Ok(self.thermal(z).conductivity(theta_liq, theta_ice, t))
     }
 
     /// Volumetric heat capacity (J m⁻³ K⁻¹) with liquid water and ice

@@ -355,3 +355,13 @@ water drains at the base or rises from a water table. The water balance
 closes to round-off. Steady profiles match the closed form at second order,
 and the Celia et al. infiltration benchmark matches an independent SciPy
 solution to 1.4 mm of head. Model card `docs/models/soil-water.md`.
+
+**Frozen ground** (`worldsim-coupling::ground`)
+
+Soil water and soil heat together, with pore water freezing and thawing
+over the range of temperatures its pores allow (Dall'Amico et al. 2011,
+"freezing = drying" with the Clapeyron equation and IAPWS water and ice).
+Frozen ground sheds rain, a freezing front draws water up from below, and
+moving water carries its heat. A thaw front matches the Neumann solution to
+0.24 %; a year of freezing, thawing and rain conserves water to 10⁻¹⁵ m and
+energy to 3×10⁻⁶ J m⁻². Model card `docs/models/frozen-ground.md`.
