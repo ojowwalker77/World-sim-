@@ -19,6 +19,8 @@
 //!   and every property from it, Conservative Temperature, freezing against
 //!   ice Ih, and the 75-term density and buoyancy for ocean models
 //!   ([`seawater::roquet`]).
+//! - [`sea_ice`]: freeze/thaw in flow cells: the equilibrium of water or
+//!   seawater with ice Ih from (p, h, S_bulk), with derivatives.
 //! - [`transport`]: viscosity (IAPWS R12-08) and thermal conductivity
 //!   (IAPWS R15-11) of water with critical enhancements, and ice Ih
 //!   conductivity.
@@ -42,7 +44,7 @@
 //!
 //! Model cards: `docs/models/iapws95-water.md`, `docs/models/ice-ih.md`,
 //! `docs/models/water-phases.md`, `docs/models/seawater-teos10.md`,
-//! `docs/models/water-transport.md`,
+//! `docs/models/water-transport.md`, `docs/models/sea-ice-equilibrium.md`,
 //! `docs/models/ideal-gas.md`.
 
 pub mod fluid;
@@ -52,6 +54,7 @@ pub mod iapws95;
 pub mod ice;
 pub mod ideal_gas;
 pub mod phase;
+pub mod sea_ice;
 pub mod seawater;
 mod solve;
 pub mod transport;

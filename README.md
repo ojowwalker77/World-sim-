@@ -123,6 +123,13 @@ the atmosphere. Checked against exact IAPWS-95/IAPWS-06 equilibria and
 ASHRAE RP-1485 (enhancement factor within 1.5e-4 at 1 atm). Model card
 `docs/models/humid-air.md`.
 
+Freeze/thaw in flow cells (`worldsim-thermo::sea_ice`): the equilibrium of
+water or seawater with ice Ih from (pressure, bulk enthalpy, bulk salinity):
+temperature, brine fraction and brine salinity, with analytic derivatives
+for implicit solvers. Matches the official GSW frazil check values to
+2e-12 K and agrees with IAPWS-95 for pure water to 1.3e-5 K. Model card
+`docs/models/sea-ice-equilibrium.md`.
+
 **Radiation, part 1** (`worldsim-radiation`)
 
 Sunlight and heat radiation in an atmospheric column: Planck emission from the
