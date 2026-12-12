@@ -387,11 +387,25 @@ impl ShallowWater {
     /// source inside each Runge–Kutta stage and brings no horizontal
     /// momentum (rain falls vertically), so it slows the water it lands on.
     pub fn set_rain(&mut self, f: impl Fn(f64, f64) -> f64) {
-        let mut any = false;
+        let mut rates = Vec::with_capacity(self.nx * self.ny);
         for j in 0..self.ny {
             for i in 0..self.nx {
                 let (x, y) = self.centre(i, j);
-                let r = f(x, y);
+                rates.push(f(x, y));
+            }
+        }
+        self.set_rain_rates(&rates);
+    }
+
+    /// Rain rate of every cell, m s⁻¹, row-major `j * nx + i` (as
+    /// [`set_rain`](Self::set_rain); used by couplers that compute the
+    /// water reaching the surface per cell).
+    pub fn set_rain_rates(&mut self, rates: &[f64]) {
+        assert_eq!(rates.len(), self.nx * self.ny, "one value per cell");
+        let mut any = false;
+        for j in 0..self.ny {
+            for i in 0..self.nx {
+                let r = rates[j * self.nx + i];
                 assert!(r >= 0.0 && r.is_finite(), "rain rate must be ≥ 0");
                 any |= r > 0.0;
                 let k = self.idx(i, j);
