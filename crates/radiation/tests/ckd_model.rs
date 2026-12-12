@@ -70,7 +70,7 @@ fn ckd_fluxes_with(
         let bh: Vec<f64> = planck.iter().map(|f| f[g] / pi).collect();
         let bl: Vec<f64> = (0..nk).map(|k| 0.5 * (bh[k] + bh[k + 1])).collect();
         fluxes_no_scattering(
-            &quad,
+            quad,
             &t,
             &bl,
             &bh,
@@ -411,4 +411,58 @@ fn us_standard_atmosphere_olr_and_co2_doubling() {
             f_lbl[i], f_ckd[i]
         );
     }
+}
+
+/// ecCKD against our own line-by-line reference (HITRAN2024, MT_CKD 4.3,
+/// no CFCs) on all 50 Evaluation-1 columns, single angle as above. This
+/// bounds what the fast scheme loses relative to the reference it replaces
+/// in this engine; the difference includes the spectroscopy change between
+/// ecCKD's training data (CKDMIP: AER 3.6 lines, MT_CKD 3.2) and ours.
+#[test]
+fn fluxes_agree_with_our_line_by_line_reference() {
+    let m = CkdModel::lw_climate();
+    let profiles = ckdmip::parse_profiles(&data("evaluation1_profiles.txt")).unwrap();
+    let text = data("worldsim_lw_fluxes.txt");
+    let rest: String = text
+        .lines()
+        .filter(|l| !l.starts_with("toa_spectrum "))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let columns: Vec<usize> = text
+        .lines()
+        .filter_map(|l| l.strip_prefix("toa_spectrum "))
+        .map(|r| r.split_whitespace().next().unwrap().parse::<f64>().unwrap() as usize)
+        .collect();
+    let ours = ckdmip::parse_fluxes(&rest).unwrap();
+    let lbl = ours.iter().find(|s| s.name == "present-1angle").unwrap();
+    let (mut olr, mut sfc, mut trop, mut strat) = (vec![], vec![], vec![], vec![]);
+    for (i, &c) in columns.iter().enumerate() {
+        let p = &profiles[c];
+        let nk = p.layers();
+        let (up, dn) = ckd_fluxes(m, p, [1.0, 1.0, 1.0, 0.0, 0.0]);
+        olr.push(up[0] - lbl.up[i][0]);
+        sfc.push(dn[nk] - lbl.dn[i][nk]);
+        let (h, h_ref) = (heating(p, &up, &dn), heating(p, &lbl.up[i], &lbl.dn[i]));
+        for k in 0..nk {
+            let pm = 0.5 * (p.p_half[k] + p.p_half[k + 1]);
+            if pm >= 10_000.0 {
+                trop.push(h[k] - h_ref[k]);
+            } else if pm >= 2.0 {
+                strat.push(h[k] - h_ref[k]);
+            }
+        }
+    }
+    assert_eq!(columns.len(), 50);
+    let (olr, sfc, trop, strat) = (stats(&olr), stats(&sfc), stats(&trop), stats(&strat));
+    report("OLR vs our LBL", &olr);
+    report("surface down vs our LBL", &sfc);
+    report("heating rate vs our LBL, p ≥ 100 hPa, K/day", &trop);
+    report("heating rate vs our LBL, 0.02–100 hPa, K/day", &strat);
+    // Measured: OLR +0.42 mean, 0.75 rms, 2.0 max; surface +0.72, 2.0, 4.6;
+    // heating 0.23 and 0.072 K/day rms. These are the ecCKD-vs-CKDMIP
+    // errors above plus our-LBL-vs-CKDMIP (tests/ckdmip.rs), with sign
+    // reversed: the spectroscopy difference dominates.
+    assert!(olr.rms < 1.0 && olr.max < 2.5);
+    assert!(sfc.rms < 3.0 && sfc.max < 6.0 && sfc.mean.abs() < 1.5);
+    assert!(trop.rms < 0.4 && strat.rms < 0.12);
 }

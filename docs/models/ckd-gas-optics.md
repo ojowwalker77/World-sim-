@@ -95,6 +95,7 @@ calls per column.
 | Forcing, 50 profiles: CO₂ 280→560 and 180→2240 ppm, CH₄ 350→3500 ppb, N₂O 190→540 ppb, CFC-11, CFC-12 present-day | CKDMIP LBLRTM single-angle | TOA rms 0.15, 0.4, 0.15, 0.06, 0.01, 0.01 W m⁻²; surface rms 0.5, 0.5, 0.15, 0.1, 0.02, 0.02 | pass (TOA 0.074, 0.21, 0.074, 0.027, 0.004, 0.003) |
 | Downward fluxes, 50 independent Evaluation-2 profiles, 4 Gauss angles, present / CO₂ 560, 2240 / CH₄ 3500 | CKDMIP LBLRTM 4-angle downward fluxes | surface rms 1.2, max 4; all levels rms 0.6, max 12 W m⁻² | pass (present: 0.77, 2.6; 0.37, 9.0) |
 | U.S. Standard 1976 (AFGL, CO₂ 330 ppm): OLR, surface down, 2×CO₂ forcing at top, 11 km and surface | our line-by-line reference (`lbl_longwave`, one angle) | 1.0, 1.5; 0.15, 0.15, 0.4 W m⁻² | pass (OLR 259.62 vs 259.22; forcing 2.79 vs 2.74, 5.19 vs 5.22, 2.65 vs 2.85) |
+| Present-day fluxes, 50 Evaluation-1 profiles, one angle, no CFCs | our line-by-line reference (`worldsim_lw_fluxes.txt`, HITRAN2024 + MT_CKD 4.3) | OLR rms 1.0, max 2.5; surface down rms 3, max 6, \|mean\| 1.5 W m⁻²; heating rms 0.4, 0.12 K d⁻¹ | pass (OLR +0.42 mean, 0.75 rms; surface +0.72, 2.0 rms; 0.23 and 0.072 K d⁻¹; the spectroscopy difference to CKDMIP dominates) |
 
 The largest Evaluation-2 errors (9 W m⁻² in the downward flux at two
 half levels) sit below layers where the water-vapour mole fraction jumps
