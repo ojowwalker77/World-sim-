@@ -51,3 +51,4 @@ pub mod shortwave;
 pub mod solar;
 pub mod solar_spectrum;
 pub mod standard_atmosphere;
+pub mod tripleclouds;
