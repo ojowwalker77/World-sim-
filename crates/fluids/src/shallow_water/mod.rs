@@ -13,8 +13,8 @@
 //! Bouchut, Bristeau, Klein & Perthame (SIAM J. Sci. Comput. 25, 2004): it
 //! keeps a lake at rest exactly at rest over any bed, wet or partly dry, and
 //! keeps h ≥ 0. Faces use the HLLC flux of Toro (2001) with Einfeldt wave
-//! speeds; time stepping is SSP-RK2 with Strang-split, exactly integrated
-//! Manning friction. Model card: `docs/models/shallow-water-planar.md`.
+//! speeds; time stepping is SSP-RK2 with Manning friction implicit
+//! (backward Euler, closed form) at the end of each stage. Model card: `docs/models/shallow-water-planar.md`.
 //!
 //! The renderer and other consumers read the state through
 //! [`ShallowWater::snapshot`], a plain, thread-safe [`WaterField`].
@@ -575,6 +575,40 @@ impl ShallowWater {
         dt
     }
 
+    /// Step bound from the acceleration by the surface slope: water at
+    /// rest under a slope |∇η| gains g |∇η| Δt of speed in one step, which
+    /// the speed-based limit cannot see (thin sheets on slopes, e.g. rain
+    /// on dry ground, start from rest and are held back only by friction
+    /// applied in the split half steps). Requiring that this speed moves
+    /// water at most CFL cells, g |∇η| Δt² / Δ ≤ CFL, keeps such sheets
+    /// positive. Only pairs of wet neighbours count; a lake at rest gives
+    /// no bound.
+    fn dt_from_acceleration(&self, s: &Fields) -> f64 {
+        let (sx, sy) = self.inert_axes();
+        let eta = |k: usize| s.h[k] + self.zg[k];
+        let wet = |k: usize| s.h[k] > self.dry;
+        let mut worst: f64 = 0.0;
+        for j in 0..self.ny {
+            for i in 0..self.nx {
+                let k = self.idx(i, j);
+                if !wet(k) {
+                    continue;
+                }
+                if !sx && i + 1 < self.nx && wet(k + 1) {
+                    worst = worst.max((eta(k + 1) - eta(k)).abs() / (self.dx * self.dx));
+                }
+                if !sy && j + 1 < self.ny && wet(k + self.px) {
+                    worst = worst.max((eta(k + self.px) - eta(k)).abs() / (self.dy * self.dy));
+                }
+            }
+        }
+        if worst > 0.0 {
+            (self.cfl / (self.g * worst)).sqrt()
+        } else {
+            f64::INFINITY
+        }
+    }
+
     /// Whether the x and y sweeps are skipped (one cell between walls).
     fn inert_axes(&self) -> (bool, bool) {
         let inert = |n: usize, a: Boundary, b: Boundary| {
@@ -586,38 +620,34 @@ impl ShallowWater {
         )
     }
 
-    /// One Strang step: friction ½Δt, SSP-RK2 Δt, friction ½Δt. Δt is
+    /// One SSP-RK2 step with implicit friction in each stage. Δt is
     /// `dt` if given, else the CFL step capped at `cap`.
     fn advance(&mut self, cap: Option<f64>, dt: Option<f64>) -> Result<f64, NegativeDepth> {
         let old = self.u.clone();
         let mut s0 = self.u.clone();
         self.fill_ghosts(&mut s0);
-        let (mut l0, ax, ay, mut fb0) = self.rhs(&s0);
+        let (l0, ax, ay, fb0) = self.rhs(&s0);
         let dt = match dt {
             Some(dt) => dt,
             None => {
                 // With no water anywhere the step is bounded only by `cap`.
-                let d = self.dt_from_speeds(ax, ay);
+                let d = self
+                    .dt_from_speeds(ax, ay)
+                    .min(self.dt_from_acceleration(&s0));
                 cap.map_or(d, |c| d.min(c))
             }
         };
-        if self.friction {
-            // Friction only lowers |u|, so the step chosen above stays stable.
-            self.apply_friction(&mut s0, 0.5 * dt);
-            self.fill_ghosts(&mut s0);
-            let r = self.rhs(&s0);
-            l0 = r.0;
-            fb0 = r.3;
-        }
         // Stage 1.
         let mut s1 = s0.clone();
         self.axpy(&mut s1, &l0, dt);
+        self.implicit_friction(&mut s1, dt);
         self.check_positive(&mut s1)?;
         self.fill_ghosts(&mut s1);
         let (l1, _, _, fb1) = self.rhs(&s1);
         // Stage 2: ½ s0 + ½ (s1 + Δt L(s1)).
         let mut s2 = s1;
         self.axpy(&mut s2, &l1, dt);
+        self.implicit_friction(&mut s2, dt);
         for j in 0..self.ny {
             for i in 0..self.nx {
                 let k = self.idx(i, j);
@@ -627,9 +657,6 @@ impl ShallowWater {
             }
         }
         self.check_positive(&mut s2)?;
-        if self.friction {
-            self.apply_friction(&mut s2, 0.5 * dt);
-        }
         self.inflow_volume += 0.5 * dt * (fb0 + fb1);
         if self.raining {
             let mut r = 0.0;
@@ -698,9 +725,21 @@ impl ShallowWater {
         Ok(())
     }
 
-    /// Exact solution of the friction subproblem over `dt` with h frozen:
-    /// |u|(t) = |u₀| / (1 + g n² |u₀| t / h^{4/3}), direction unchanged.
-    fn apply_friction(&self, s: &mut Fields, dt: f64) {
+    /// Backward-Euler Manning friction inside a Runge–Kutta stage, with the
+    /// explicit flux and bed-slope update already in `s` (Xia, Liang, Ming &
+    /// Hou, Water Resour. Res. 53, 2017, eqs. 35–39): the stage velocity
+    /// solves U = V − Δt γ |U| U with V the explicit velocity and
+    /// γ = g n² / h^{4/3} at the stage's new depth. U is parallel to V and
+    /// |U| = 2|V| / (1 + √(1 + 4 Δt γ |V|)) in closed form (the paper
+    /// iterates by Newton). Friction balances the driving force within the
+    /// step, so thin sheets on slopes relax to their kinematic velocity
+    /// even when Δt is much longer than the friction time, uniform flow on a
+    /// slope is an exact discrete steady state, and the flow is never
+    /// reversed.
+    fn implicit_friction(&self, s: &mut Fields, dt: f64) {
+        if !self.friction {
+            return;
+        }
         for j in 0..self.ny {
             for i in 0..self.nx {
                 let k = self.idx(i, j);
@@ -711,7 +750,12 @@ impl ShallowWater {
                 }
                 let (u, v) = (s.hu[k] / h, s.hv[k] / h);
                 let speed = u.hypot(v);
-                let factor = 1.0 / (1.0 + dt * self.g * n * n * speed / h.powf(4.0 / 3.0));
+                if speed == 0.0 {
+                    continue;
+                }
+                let gamma = self.g * n * n / h.powf(4.0 / 3.0);
+                let a = 4.0 * dt * gamma * speed;
+                let factor = 2.0 / (1.0 + (1.0 + a).sqrt());
                 s.hu[k] *= factor;
                 s.hv[k] *= factor;
             }

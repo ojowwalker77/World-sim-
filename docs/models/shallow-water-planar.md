@@ -57,7 +57,9 @@ documented `f64`. The engine has no built-in value of g: callers pass it.
   McGraw-Hill (1959), §5-6 and ch. 6.
 - Characteristic (Riemann-invariant) boundary conditions:
   Bristeau & Coussin, INRIA RR-4282 (2001); Toro (2001) §8.
-- Strang splitting: Strang, *SIAM J. Numer. Anal.* 5, 506–517 (1968).
+- Implicit friction inside each Runge–Kutta stage: Xia, Liang, Ming & Hou,
+  *Water Resour. Res.* 53, 3730–3759 (2017), doi:10.1002/2016WR020055,
+  eqs. 35–39.
 - Conveyance-weighted distribution of a total inflow over a boundary
   section, as HEC-RAS 2D does for its flow-hydrograph boundary (HEC-RAS 5.0
   2D Modeling User's Manual, USACE 2016; summarised for v5.0.3 by Pauls,
@@ -121,10 +123,20 @@ Cell-centred finite volumes on a uniform grid, two ghost layers.
   bounds and Toro's dry-bed speeds (u − 2c, u + 2c).
 - Time: SSP-RK2 (Heun; Shu & Osher 1988) for the hyperbolic part,
   Δt = CFL / max(a_x/Δx + a_y/Δy), a = maximum face wave speed.
-- Friction: Strang-split half steps, each solved exactly. With h fixed the
-  friction subproblem d**u**/dt = −g n² |**u**| **u** / h^{4/3} keeps the
-  direction of **u** and gives |**u**|(t) = |**u**₀| / (1 + g n² |**u**₀| t / h^{4/3}),
-  so the update is unconditionally stable and never reverses the flow.
+- Friction: backward Euler at the end of each Runge–Kutta stage (Xia et
+  al. 2017). With h fixed, **q** = h**u** solves
+  **q** = **q**\* − Δt γ |**q**| **q**, γ = g n² / h^{7/3}, which keeps the
+  direction of **q**\* and has the closed form
+  |**q**| = 2|**q**\*| / (1 + √(1 + 4 Δt γ |**q**\*|)). The update is
+  unconditionally stable, never reverses the flow, and, unlike splitting,
+  keeps the balance between gravity and friction inside every stage, so a
+  thin sheet of water on a slope reaches the right Manning flow whatever
+  Δt is. (A first version used Strang-split exact friction half steps; for
+  rain on a plane it gave a 6 % hydrograph error that depended on Δt, the
+  known splitting error of stiff friction.)
+- While water accelerates down a slope the step also obeys
+  g |∇η| Δt² / Δ ≤ CFL over wet neighbours, so water starting from rest
+  cannot cross a cell in one step before its wave speed grows.
 - Boundaries per side: wall (mirror), open (zero gradient), periodic,
   stage (water-surface elevation held in the ghost cells over their own
   bed, so a lake at that level stays at rest; normal velocity from the
@@ -159,7 +171,7 @@ limiter and CFL 0.45; test file `crates/fluids/tests/shallow_water.rs`.
 | same, cell discharge h u | q | see note 1 | L1 6.7 × 10⁻⁶ at 400 cells, decreasing at order 2.1 |
 | Transcritical flow, no shock, q = 1.53 m² s⁻¹ | Bernoulli through critical depth | L1 ≤ 1 % at 400 cells; order ≥ 0.9 | pass (5.0 × 10⁻⁵; 2.01) |
 | Transcritical flow with hydraulic jump, q = 0.18 m² s⁻¹, h_out = 0.33 m | Bernoulli + Rankine–Hugoniot | jump within 3 Δx at 400 cells; L1 ≤ 2 % | pass (0.35 Δx; 0.063 %) |
-| Uniform flow on a slope with Manning friction (S = 10⁻³, n = 0.03, q = 1 m² s⁻¹), from still water at h_n/2 | normal depth (n q / √S)^{3/5} = 0.968886 m | ≤ 10⁻⁴ relative in the interior | pass (8.1 × 10⁻⁶; see note 2) |
+| Uniform flow on a slope with Manning friction (S = 10⁻³, n = 0.03, q = 1 m² s⁻¹), from still water at h_n/2 | normal depth (n q / √S)^{3/5} = 0.968886 m | ≤ 10⁻⁴ relative in the interior | pass (2.9 × 10⁻⁹; see note 2) |
 | Thacker planar surface in a paraboloid (SWASHES 4.2.2), 1 period | exact, moving shoreline | L1 ≤ 5 % at 200²; order ≥ 0.7 (50→200) | pass (0.44 %; 1.52) |
 | Thacker radially symmetric paraboloid (SWASHES 4.2.2), 1 period | exact | L1 ≤ 5 % at 200²; order ≥ 0.7 | pass (0.46 %; 1.63) |
 | Closed-basin volume, Thacker planar, 3 periods | exact conservation | ≤ 10⁻¹² relative | pass (6.5 × 10⁻¹⁵) |
@@ -183,9 +195,10 @@ Note 2. The first implementation used zero-gradient bed ghosts and ghost
 depths for discharge and normal-depth boundaries; the interior error was
 1.5 × 10⁻³, coming from O(Δt) boundary mismatches that propagated up the
 backwater curve (decay length ~h/S ≈ 1 km). With linear bed extrapolation
-and exactly imposed boundary mass fluxes the interior error is 8 × 10⁻⁶ and
-falls as Δt² (8.1, 2.0, 0.5 × 10⁻⁶ for CFL 0.45, 0.225, 0.1125); the two
-boundary cells keep errors of a few 10⁻⁴, also falling as Δt².
+and exactly imposed boundary mass fluxes the interior error was 8 × 10⁻⁶,
+falling as Δt² (8.1, 2.0, 0.5 × 10⁻⁶ for CFL 0.45, 0.225, 0.1125), a
+time-splitting error of the Strang friction. With friction implicit inside
+each Runge–Kutta stage it is 2.9 × 10⁻⁹.
 
 ## Rain and exchange with the ground
 Rain at rate R(x, y) (m s⁻¹ of water depth) is a mass source in the
@@ -211,11 +224,12 @@ Liggett: kinematic flow holds for k ≳ 10–20). Tolerances: outlet discharge
 averaged over 10 s windows from 0 to 1500 s, relative L1 error ≤ 3 %;
 discharge at 1500 s within 0.5 % of R L; volume ledger (stored = rain −
 outflow) closes to 10⁻¹² relative.
+Test file `crates/fluids/tests/shallow_water_rain.rs`.
 
 | Test | Reference | Tolerance | Status |
 | --- | --- | --- | --- |
-| Rain on an impervious plane, rising hydrograph | kinematic wave (Woolhiser & Liggett 1967) | L1 ≤ 3 %; equilibrium ≤ 0.5 %; ledger 10⁻¹² | pending |
-| `add_water`: removal limited to the water present, momentum, ledger | exact | exact | pending |
+| Rain on an impervious plane, rising hydrograph | kinematic wave (Woolhiser & Liggett 1967) | L1 ≤ 3 %; equilibrium ≤ 0.5 %; ledger 10⁻¹² | pass (0.125 %; 0.000 %; 1.5 × 10⁻¹⁵) |
+| `add_water`: removal limited to the water present, momentum, ledger | exact | exact | pass |
 
 ## Laboratory validation: dam break over a Gaussian obstacle (UCO flume)
 Measured free-surface profiles from the University of Córdoba flume
@@ -251,8 +265,8 @@ error must be negligible: halving Δx (2 cm → 1 cm) changes that score by
 | --- | --- | --- | --- | --- | --- |
 | 1 | 0.650 m, dry | open | 3.96 % | 4.84 % | pass |
 | 2 | 0.531 m, dry | open | 3.54 % | 4.53 % | pass |
-| 3 | 0.435 m, dry | open | 4.19 % | 5.39 % | pass |
-| 5 | 0.295 m, dry | wall | 6.32 % | 10.25 % | **fail** |
+| 3 | 0.435 m, dry | open | 4.19 % | 5.38 % | pass |
+| 5 | 0.295 m, dry | wall | 6.31 % | 10.22 % | **fail** |
 | 6 | 0.301 m, 0.116 m | wall | 3.77 % | 4.49 % | pass |
 | 7 | 0.313 m, 0.189 m | wall | 4.30 % | 5.54 % | pass |
 | 8 | 0.306 m, 0.241 m | wall | 3.72 % | 5.00 % | pass |
@@ -291,7 +305,7 @@ as written.
   are physical within the shallow-water assumptions.
 - Hydrostatic: no dispersive (Boussinesq/Serre) waves; wind ripples are not
   represented and must come from elsewhere.
-- No rain, infiltration or evaporation sources yet (planned coupling with
-  the soil-water model).
+- Rain is a source here; infiltration comes from the soil-water model
+  through `add_water` (coupling crate). No evaporation from open water yet.
 - Explicit time stepping: Δt ∝ Δx / √(gh), so very deep water on fine grids
   is expensive.
