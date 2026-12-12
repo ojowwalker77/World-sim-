@@ -52,6 +52,37 @@ use worldsim_units::si::{
 /// Ghost layers on each side, as needed by the MUSCL stencil.
 const NG: usize = 2;
 
+/// Horizontal turbulent (eddy) viscosity of the depth-averaged flow. The
+/// depth-averaged momentum equations then carry the stress
+/// T_ij = h ν_t (∂u_i/∂x_j + ∂u_j/∂x_i) (Boussinesq eddy viscosity; Wu,
+/// Wang & Chiba, Arch. Hydro-Eng. Environ. Mech. 51(2), 2004, eqs. 2–5).
+/// Eddies larger than the depth (wakes, shear layers) are resolved by the
+/// grid; this closes only the bed-generated, depth-scale turbulence.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Turbulence {
+    /// No turbulent stress (inviscid).
+    None,
+    /// A uniform kinematic eddy viscosity, m² s⁻¹ (for verification).
+    Constant(f64),
+    /// Parabolic (Elder 1959) model ν_t = α u* h, with the friction
+    /// velocity of the Manning bed stress u* = √g n |u| / h^{1/6}. A
+    /// logarithmic velocity profile gives the depth mean of the vertical
+    /// eddy viscosity κ u* z (1 − z/h), i.e. α = κ/6 ([`Turbulence::elder`]).
+    Parabolic {
+        /// α (dimensionless).
+        alpha: f64,
+    },
+}
+
+impl Turbulence {
+    /// Parabolic model with α = κ/6, κ the von Kármán constant.
+    pub fn elder() -> Self {
+        Turbulence::Parabolic {
+            alpha: crate::surface_layer::VON_KARMAN / 6.0,
+        }
+    }
+}
+
 /// Side of the rectangular domain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Side {
@@ -167,6 +198,7 @@ pub struct ShallowWater {
     /// Manning n per padded cell, s m^{-1/3}.
     manning: Vec<f64>,
     friction: bool,
+    turbulence: Turbulence,
     /// Rain rate per padded cell, m s⁻¹ of water depth (≥ 0).
     rain: Vec<f64>,
     raining: bool,
@@ -226,6 +258,7 @@ impl ShallowWater {
             zg: zeros.clone(),
             manning: zeros.clone(),
             friction: false,
+            turbulence: Turbulence::None,
             u: Fields {
                 h: zeros.clone(),
                 hu: zeros.clone(),
@@ -259,6 +292,18 @@ impl ShallowWater {
     /// the first-order scheme of Audusse et al. 2004 §2.1).
     pub fn with_limiter(mut self, limiter: Limiter) -> Self {
         self.limiter = limiter;
+        self
+    }
+
+    /// Horizontal turbulence closure (default [`Turbulence::None`]).
+    pub fn with_turbulence(mut self, turbulence: Turbulence) -> Self {
+        if let Turbulence::Constant(nu) = turbulence {
+            assert!(nu >= 0.0 && nu.is_finite(), "eddy viscosity must be ≥ 0");
+        }
+        if let Turbulence::Parabolic { alpha } = turbulence {
+            assert!(alpha >= 0.0 && alpha.is_finite(), "α must be ≥ 0");
+        }
+        self.turbulence = turbulence;
         self
     }
 
@@ -623,6 +668,201 @@ impl ShallowWater {
         }
     }
 
+    /// Step bound of the explicit turbulent stress:
+    /// 2 ν_max Δt (1/Δx² + 1/Δy²) ≤ CFL (over the active axes).
+    fn dt_from_viscosity(&self, s: &Fields) -> f64 {
+        if self.turbulence == Turbulence::None {
+            return f64::INFINITY;
+        }
+        let nu = self.eddy_viscosity(s);
+        let nu_max = nu.iter().cloned().fold(0.0, f64::max);
+        let (sx, sy) = self.inert_axes();
+        let inv = if sx { 0.0 } else { 1.0 / (self.dx * self.dx) }
+            + if sy { 0.0 } else { 1.0 / (self.dy * self.dy) };
+        if nu_max > 0.0 && inv > 0.0 {
+            self.cfl / (2.0 * nu_max * inv)
+        } else {
+            f64::INFINITY
+        }
+    }
+
+    /// Eddy viscosity per padded cell, m² s⁻¹: the closure on interior wet
+    /// cells, 0 on dry ones, and ghosts copied from the interior cell they
+    /// border (faces only).
+    fn eddy_viscosity(&self, s: &Fields) -> Vec<f64> {
+        let mut nu = vec![0.0; s.h.len()];
+        for j in 0..self.ny {
+            for i in 0..self.nx {
+                let k = self.idx(i, j);
+                let h = s.h[k];
+                if h <= self.dry {
+                    continue;
+                }
+                nu[k] = match self.turbulence {
+                    Turbulence::None => 0.0,
+                    Turbulence::Constant(v) => v,
+                    Turbulence::Parabolic { alpha } => {
+                        let speed = s.hu[k].hypot(s.hv[k]) / h;
+                        let ustar = self.g.sqrt() * self.manning[k] * speed / h.powf(1.0 / 6.0);
+                        alpha * ustar * h
+                    }
+                };
+            }
+        }
+        for j in 0..self.ny {
+            let (a, b) = (self.idx(0, j), self.idx(self.nx - 1, j));
+            nu[a - 1] = nu[a];
+            nu[b + 1] = nu[b];
+        }
+        for i in 0..self.nx {
+            let (a, b) = (self.idx(i, 0), self.idx(i, self.ny - 1));
+            nu[a - self.px] = nu[a];
+            nu[b + self.px] = nu[b];
+        }
+        nu
+    }
+
+    /// Adds the divergence of the turbulent stress
+    /// T_ij = h ν_t (∂u_i/∂x_j + ∂u_j/∂x_i) to the momentum tendencies, in
+    /// conservative face-flux form (exact discrete momentum conservation):
+    /// face-normal derivatives by two-point differences, tangential ones as
+    /// the mean of the two cells' central differences, h and ν_t averaged
+    /// over the face. A face with a dry side carries no stress (free slip
+    /// along shorelines and dry obstacles); a dry transverse neighbour is
+    /// replaced by the cell itself.
+    fn add_turbulent_stress(&self, s: &Fields, out: &mut [[f64; 3]]) {
+        let nu = self.eddy_viscosity(s);
+        let (nx, ny, px) = (self.nx, self.ny, self.px);
+        let (skip_x, skip_y) = self.inert_axes();
+        let wet = |k: usize| s.h[k] > self.dry;
+        let vel = |k: usize| {
+            if wet(k) {
+                (s.hu[k] / s.h[k], s.hv[k] / s.h[k])
+            } else {
+                (0.0, 0.0)
+            }
+        };
+        // Central differences of (u, v) in x and y on interior cells.
+        let mut gx = vec![(0.0, 0.0); s.h.len()];
+        let mut gy = vec![(0.0, 0.0); s.h.len()];
+        for j in 0..ny {
+            for i in 0..nx {
+                let k = self.idx(i, j);
+                if !wet(k) {
+                    continue;
+                }
+                let c = vel(k);
+                let side = |n: usize| if wet(n) { vel(n) } else { c };
+                if !skip_x {
+                    let (e, w) = (side(k + 1), side(k - 1));
+                    gx[k] = ((e.0 - w.0) / (2.0 * self.dx), (e.1 - w.1) / (2.0 * self.dx));
+                }
+                if !skip_y {
+                    let (n, so) = (side(k + px), side(k - px));
+                    gy[k] = (
+                        (n.0 - so.0) / (2.0 * self.dy),
+                        (n.1 - so.1) / (2.0 * self.dy),
+                    );
+                }
+            }
+        }
+        // A ghost cell stands for its periodic partner, if any; otherwise
+        // the boundary face takes the interior cell's derivative alone.
+        let x_periodic = self.bc[0] == Boundary::Periodic;
+        let y_periodic = self.bc[2] == Boundary::Periodic;
+        let partner = |k: usize| -> Option<usize> {
+            let (jj, ii) = (k / px, k % px);
+            let ii = if (NG..NG + nx).contains(&ii) {
+                ii
+            } else if x_periodic {
+                if ii < NG {
+                    ii + nx
+                } else {
+                    ii - nx
+                }
+            } else {
+                return None;
+            };
+            let jj = if (NG..NG + ny).contains(&jj) {
+                jj
+            } else if y_periodic {
+                if jj < NG {
+                    jj + ny
+                } else {
+                    jj - ny
+                }
+            } else {
+                return None;
+            };
+            Some(jj * px + ii)
+        };
+        // Tangential derivative at a face: mean over its two cells.
+        let tangential = |g: &[(f64, f64)], a: usize, b: usize| match (partner(a), partner(b)) {
+            (Some(a), Some(b)) => ((g[a].0 + g[b].0) * 0.5, (g[a].1 + g[b].1) * 0.5),
+            (Some(a), None) => g[a],
+            (None, Some(b)) => g[b],
+            (None, None) => (0.0, 0.0),
+        };
+        if !skip_x {
+            let rows: Vec<Vec<[f64; 2]>> = (0..ny)
+                .into_par_iter()
+                .map(|j| {
+                    let mut flux = vec![[0.0; 2]; nx + 1];
+                    for (f, fl) in flux.iter_mut().enumerate() {
+                        let r = (j + NG) * px + f + NG;
+                        let l = r - 1;
+                        if !(wet(l) && wet(r)) {
+                            continue;
+                        }
+                        let (ul, ur) = (vel(l), vel(r));
+                        let hn = 0.5 * (s.h[l] + s.h[r]) * 0.5 * (nu[l] + nu[r]);
+                        let (uy, _) = tangential(&gy, l, r);
+                        let ux = (ur.0 - ul.0) / self.dx;
+                        let vx = (ur.1 - ul.1) / self.dx;
+                        *fl = [hn * 2.0 * ux, hn * (vx + uy)];
+                    }
+                    flux
+                })
+                .collect();
+            for (j, flux) in rows.iter().enumerate() {
+                for i in 0..nx {
+                    let o = &mut out[j * nx + i];
+                    o[1] += (flux[i + 1][0] - flux[i][0]) / self.dx;
+                    o[2] += (flux[i + 1][1] - flux[i][1]) / self.dx;
+                }
+            }
+        }
+        if !skip_y {
+            let cols: Vec<Vec<[f64; 2]>> = (0..nx)
+                .into_par_iter()
+                .map(|i| {
+                    let mut flux = vec![[0.0; 2]; ny + 1];
+                    for (f, fl) in flux.iter_mut().enumerate() {
+                        let t = (f + NG) * px + i + NG;
+                        let b = t - px;
+                        if !(wet(b) && wet(t)) {
+                            continue;
+                        }
+                        let (ub, ut) = (vel(b), vel(t));
+                        let hn = 0.5 * (s.h[b] + s.h[t]) * 0.5 * (nu[b] + nu[t]);
+                        let (_, vx) = tangential(&gx, b, t);
+                        let uy = (ut.0 - ub.0) / self.dy;
+                        let vy = (ut.1 - ub.1) / self.dy;
+                        *fl = [hn * (uy + vx), hn * 2.0 * vy];
+                    }
+                    flux
+                })
+                .collect();
+            for (i, flux) in cols.iter().enumerate() {
+                for j in 0..ny {
+                    let o = &mut out[j * nx + i];
+                    o[1] += (flux[j + 1][0] - flux[j][0]) / self.dy;
+                    o[2] += (flux[j + 1][1] - flux[j][1]) / self.dy;
+                }
+            }
+        }
+    }
+
     /// Whether the x and y sweeps are skipped (one cell between walls).
     fn inert_axes(&self) -> (bool, bool) {
         let inert = |n: usize, a: Boundary, b: Boundary| {
@@ -647,7 +887,8 @@ impl ShallowWater {
                 // With no water anywhere the step is bounded only by `cap`.
                 let d = self
                     .dt_from_speeds(ax, ay)
-                    .min(self.dt_from_acceleration(&s0));
+                    .min(self.dt_from_acceleration(&s0))
+                    .min(self.dt_from_viscosity(&s0));
                 cap.map_or(d, |c| d.min(c))
             }
         };
@@ -1178,6 +1419,9 @@ impl ShallowWater {
                     out[j * nx + i][0] += self.rain[self.idx(i, j)];
                 }
             }
+        }
+        if self.turbulence != Turbulence::None {
+            self.add_turbulent_stress(s, &mut out);
         }
         (out, ax, ay, inflow)
     }

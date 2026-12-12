@@ -293,16 +293,123 @@ depths disagree with the dataset's own still-water profile far upstream
 experiments 1, 2, 3, 5, 6, 7 and 8. The pre-registered set-up uses Table 3
 as written.
 
+## Turbulence (eddy viscosity)
+Optional horizontal turbulent stress in the momentum equations
+(`ShallowWater::with_turbulence`):
+
+```
+∂(h u_i)/∂t + … = … + ∂/∂x_j [ h ν_t (∂u_i/∂x_j + ∂u_j/∂x_i) ]
+```
+
+with the parabolic (Elder 1959) eddy viscosity ν_t = α u* h, u* the bed
+friction velocity of the Manning stress, u* = √g n |u| / h^{1/6}, and
+α = κ/6 = 0.0667 (κ = 0.40, the von Kármán constant already used by the
+surface layer). κ/6 is the depth mean of the vertical eddy viscosity
+κ u* z (1 − z/h) of a logarithmic profile, so it is not a tuned value; Wu,
+Wang & Chiba (Arch. Hydro-Eng. Environ. Mech. 51(2), 183–200, 2004, eq. 5)
+note that fitted horizontal values range 0.3–1.0 (Elder 1959; Fischer et
+al. 1979), since horizontal mixing also includes dispersion by the
+vertical velocity shear. Eddies larger than the depth (pier wakes,
+shear layers, island wakes) are resolved by the grid: this is the
+depth-averaged large-eddy approach, and the closure only stands for
+depth-scale turbulence. A uniform ν_t is also offered, for verification.
+
+Discretisation: conservative face fluxes (momentum conserved exactly);
+normal derivatives by two-point differences, tangential ones as the mean
+of the two cells' central differences; h and ν_t averaged over the face;
+no stress across a face with a dry side (free slip along shorelines and
+dry obstacles). Explicit inside each Runge–Kutta stage, with
+2 ν_max Δt (1/Δx² + 1/Δy²) ≤ CFL.
+
+Shallow wakes. Behind an obstacle of width D in water of depth h, bed
+friction damps the wake; the wake stability number S = c_f D / h (c_f the
+bed drag coefficient, τ_b = ρ c_f |u|²) sets the regime. Shallow turbulent
+laboratory wakes show a vortex street for S ≲ 0.2, an unsteady bubble for
+0.2 ≲ S ≲ 0.5 and a steady recirculating bubble for S ≳ 0.5 (as summarised
+by Branson, Ghisalberti, Ivey & Hopfinger, arXiv:1902.00222, 2019,
+introduction; original data Chen & Jirka, Fluid Dyn. Res. 16, 11–41, 1995,
+not read here). The convention for c_f differs by a factor 2 between
+authors; the tests below sit far enough from the boundaries for either.
+
+Verification, pre-registered (test file
+`crates/fluids/tests/shallow_water_turbulence.rs`):
+
+1. **Decaying diagonal shear wave.** Doubly periodic 1 m square, h = 1 m,
+   no friction, uniform ν_t = 10⁻³ m² s⁻¹, velocity
+   (u, v) = U₀ (1, −1) sin(k(x + y)), k = 2π m⁻¹, U₀ = 0.01 m s⁻¹. The
+   flow is divergence-free and u·∇u = 0, so the exact solution decays as
+   e^{−2νk²t}, testing the cross terms of the stress. At 2νk²t = 0.5:
+   velocity L1 error ≤ 2 % at 64², order ≥ 1.5 from 16² to 64².
+2. **Momentum conservation.** Periodic, random depths and velocities,
+   uniform ν_t, no friction, 500 steps: total momentum unchanged to
+   10⁻¹² of Σ|h u|.
+3. **Shallow-wake regimes.** Circular dry pier D = 1 m (12 cells across),
+   channel 16 m × 6 m, pier centre 4 m from the inlet and 0.02 m off the
+   centreline (to break the mirror symmetry), U = 0.3 m s⁻¹, uniform
+   flow on a bed slope that balances friction, discharge inlet,
+   normal-depth outlet, free-slip side walls, Elder closure.
+   (a) h = 0.15 m, c_f = 0.003 (S = 0.02): vortex street, the transverse
+   velocity 3 D behind the pier on the centreline oscillates with
+   amplitude ≥ 0.1 U over the last third of a 300 s run.
+   (b) h = 0.05 m, c_f = 0.1 (S = 2): steady bubble, the same amplitude
+   ≤ 0.01 U and reversed flow (u < 0) on the centreline within 2 D behind
+   the pier.
+
+| Test | Reference | Tolerance | Status |
+| --- | --- | --- | --- |
+| Diagonal shear wave decay | exact | L1 ≤ 2 % at 64²; order ≥ 1.5 | **fail** on L1 (2.87 %; note 3); order pass (2.47) |
+| Momentum conservation with stress | exact | 10⁻¹² | pass (4.4 × 10⁻¹⁶) |
+| Shallow wake, S = 0.02 | vortex street (lab regimes) | v amplitude ≥ 0.1 U | pass (0.81 U) |
+| Shallow wake, S = 2 | steady bubble (lab regimes) | v amplitude ≤ 0.01 U; u < 0 behind | steady: pass (0.0000 U); bubble: **fail** (u ≥ +0.053 U; note 4) |
+
+Note 3. The shear-wave error is not in the stress term: with ν_t = 0 the
+same wave, which should not decay at all, keeps only 87.5 % of its
+amplitude at 64² (95.4 % at 128²) over the test time. Godunov-type fluxes
+add numerical dissipation that scales with the gravity-wave speed √(gh),
+not the flow speed, so it is largest at low Froude number (here
+Fr = 0.003; the low-Mach problem of upwind schemes, e.g. Guillard & Viozat,
+Comput. Fluids 28, 63–86, 1999). Repeating the wave at h = 0.01 m
+(Fr = 0.03) gives amplitude errors of 0.8 % at 64² and 0.13 % at 128²
+(0.6018 and 0.6058 vs exact 0.6065). The first run is recorded as a
+failure of the pre-registered tolerance; the test keeps it as a regression
+guard (≤ 3 %) with the convergence order. Consequence: in slow, deep
+flow (Fr ≲ 0.1) the scheme's own dissipation can exceed the Elder eddy
+viscosity on the scale of a few cells, so small eddies decay faster than
+they should; a low-Froude correction of the flux is the remedy.
+
+Note 4. At S = 2 the wake is steady, as required, but the model shows a
+slow, still-forward wake behind the pier (u ≥ +0.053 U at 12 cells per
+diameter, +0.008 U at 24) instead of a recirculating bubble. A post-hoc
+sweep at 12 cells per diameter (not part of the pre-registration):
+
+| S | 0.02 | 0.10 | 0.20 | 0.35 | 0.50 | 0.80 | 2.0 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| v amplitude / U | 0.81 | 0.45 | 0.0001 | 0 | 0 | 0 | 0 |
+| min centreline u / U | −0.25 | −0.31 | −0.17 | −0.056 | −0.013 | −0.002 | +0.053 |
+
+So vortex shedding stops between S = 0.1 and 0.2, close to the laboratory
+S ≈ 0.2, but the model has no unsteady-bubble range and its bubble fades
+out by S ≈ 0.8 where the experiments still show one. The pier is a dry
+obstacle with free-slip walls, so separation comes only from the
+staircase geometry and numerical dissipation; there is no boundary layer
+on the pier to separate, and bed friction then removes the weak
+recirculation. Wall shear at obstacles is the next improvement.
+
+
 ## Known limitations
 - One laboratory benchmark (UCO flume, 1-D). Still missing: 2-D laboratory
   cases (Soares-Frazão & Zech 2007, dam break past an isolated building;
   Soares-Frazão & Zech 2008, idealised city) and field data (Malpasset 1959).
 - A surge hitting a wall over a dry bed splashes up it; the shallow-water
   equations miss this (UCO experiment 5).
-- No turbulence closure: eddies shed behind bridge piers come only from
-  numerical viscosity, so their size and frequency are not physical. Standing
-  waves, hydraulic jumps and bow waves at piers come from the equations and
-  are physical within the shallow-water assumptions.
+- Turbulence: depth-scale only (Elder parabolic eddy viscosity); larger
+  eddies must be resolved by the grid, and on coarse grids numerical
+  viscosity still dominates. No k–ε transport model, no wall functions at
+  piers (dry obstacles are free-slip, so separation comes from the
+  geometry, not a boundary layer), so wakes at high S lack their
+  recirculation bubble (note 4).
+- Low-Froude dissipation: the HLLC flux damps slow shear flow at a rate set
+  by √(gh) (note 3); no low-Froude flux correction yet.
 - Hydrostatic: no dispersive (Boussinesq/Serre) waves; wind ripples are not
   represented and must come from elsewhere.
 - Rain is a source here; infiltration comes from the soil-water model
