@@ -28,12 +28,42 @@
 //! - bottom: free drainage (unit gradient, q = K), a prescribed head
 //!   (water table) or no flow.
 //!
+//! Above air entry the pores store water by its compressibility (the
+//! specific storage of a rigid matrix). Cells may hold ice
+//! ([`SoilWaterColumn::set_freezing`]): the liquid then flows under the
+//! head the ice imposes, as in [`crate::ground`].
+//!
 //! Soil hydraulic functions: Clapp & Hornberger (1978) power laws from
 //! [`crate::soil::Hydraulics`], Haverkamp et al. (1977) rational fits and
 //! Gardner (1958) exponential conductivity.
 //! Model card: `docs/models/soil-water.md`.
 
+use std::sync::OnceLock;
+
+use worldsim_constants::typed;
+use worldsim_thermo::seawater::{freezing_temperature_si, gibbs_si, STANDARD_PRESSURE};
+use worldsim_units::si::acceleration::meter_per_second_squared;
+
 use crate::soil::Hydraulics;
+
+/// ρ_w g of liquid water at its melting point, Pa per m of head, set on
+/// first use.
+static WEIGHT: OnceLock<(f64, f64)> = OnceLock::new();
+
+fn water_weight_and_compressibility() -> (f64, f64) {
+    *WEIGHT.get_or_init(|| {
+        let t = freezing_temperature_si(0.0, STANDARD_PRESSURE).expect("pure water freezes");
+        let g = gibbs_si(0.0, t, STANDARD_PRESSURE);
+        let grav = typed::standard_gravity().get::<meter_per_second_squared>();
+        (grav / g.g_p, -g.g_pp / g.g_p)
+    })
+}
+
+/// Isothermal compressibility of liquid water at its melting point and
+/// 101 325 Pa (TEOS-10), Pa⁻¹.
+pub fn water_compressibility() -> f64 {
+    water_weight_and_compressibility().1
+}
 
 /// Hydraulic functions θ(ψ) and K(ψ) of one soil, heads in m.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -104,6 +134,14 @@ impl Retention {
         match *self {
             Retention::ClappHornberger { porosity, .. } => porosity,
             Retention::Haverkamp { theta_s, .. } | Retention::Gardner { theta_s, .. } => theta_s,
+        }
+    }
+
+    /// Air-entry head: the soil is saturated at and above it, m.
+    pub fn air_entry(&self) -> f64 {
+        match *self {
+            Retention::ClappHornberger { psi_sat, .. } => psi_sat,
+            _ => 0.0,
         }
     }
 
@@ -206,6 +244,36 @@ impl Retention {
     }
 }
 
+/// Conductivity of a face between two cells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FaceMean {
+    /// (K_a + K_b)/2: second order where K varies smoothly (Celia et al.
+    /// 1990).
+    Arithmetic,
+    /// 2 K_a K_b/(K_a + K_b): the two half cells in series, exact for a
+    /// steady flux through two materials; a face next to an impermeable
+    /// (e.g. ice-filled) cell passes nothing.
+    Harmonic,
+}
+
+impl FaceMean {
+    /// Face conductivity and its derivatives with K_a and K_b.
+    pub fn of(self, ka: f64, kb: f64) -> (f64, f64, f64) {
+        match self {
+            FaceMean::Arithmetic => (0.5 * (ka + kb), 0.5, 0.5),
+            FaceMean::Harmonic => {
+                let s = ka + kb;
+                if s <= 0.0 {
+                    (0.0, 0.0, 0.0)
+                } else {
+                    let (fa, fb) = (ka / s, kb / s);
+                    (2.0 * ka * fb, 2.0 * fb * fb, 2.0 * fa * fa)
+                }
+            }
+        }
+    }
+}
+
 /// Upper boundary of a soil-water column.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum TopBoundary {
@@ -291,6 +359,21 @@ pub struct SoilWaterColumn {
     depth: Vec<f64>,
     soil: Vec<Retention>,
     psi: Vec<f64>,
+    /// Liquid head of each cell's pore ice, ψ_T (m); +∞ where the cell
+    /// cannot freeze (see [`SoilWaterColumn::set_freezing`]).
+    freeze_head: Vec<f64>,
+    /// Ice-to-liquid density ratio ρ_i/ρ_w per cell.
+    ice_ratio: Vec<f64>,
+    /// Water through each face over the last step, m (downward), top
+    /// face first.
+    face_water: Vec<f64>,
+    /// Compressibility of the pore water, Pa⁻¹: above air entry the pores
+    /// hold θ_s ρ_w g κ (ψ − ψ_e) more water (specific storage of a rigid
+    /// matrix). Isothermal compressibility of water at its melting point
+    /// (TEOS-10) by default.
+    pub compressibility: f64,
+    /// How a face's conductivity is formed from the two cells beside it.
+    pub face_mean: FaceMean,
     /// Newton tolerance on the water balance of a cell, m of water per
     /// step.
     pub tolerance: f64,
@@ -321,8 +404,13 @@ impl SoilWaterColumn {
             depth,
             soil: cells.iter().map(|c| c.1).collect(),
             psi: vec![psi; cells.len()],
+            freeze_head: vec![f64::INFINITY; cells.len()],
+            ice_ratio: vec![1.0; cells.len()],
+            face_water: vec![0.0; cells.len() + 1],
+            compressibility: water_compressibility(),
+            face_mean: FaceMean::Arithmetic,
             tolerance: 1e-14,
-            max_iterations: 40,
+            max_iterations: 60,
             max_halvings: 12,
         })
     }
@@ -357,22 +445,111 @@ impl SoilWaterColumn {
         self.psi.copy_from_slice(psi);
     }
 
-    /// Volumetric water contents.
+    /// Volumetric liquid water contents.
     pub fn water_contents(&self) -> Vec<f64> {
-        self.soil
-            .iter()
-            .zip(&self.psi)
-            .map(|(s, &p)| s.theta(p).0)
+        (0..self.psi.len())
+            .map(|i| self.cell(i, self.psi[i]).liquid)
             .collect()
     }
 
-    /// Water stored in the column, m (volume per area).
+    /// Volumetric ice contents.
+    pub fn ice_contents(&self) -> Vec<f64> {
+        (0..self.psi.len())
+            .map(|i| {
+                let c = self.cell(i, self.psi[i]);
+                (c.store - c.liquid) / self.ice_ratio[i]
+            })
+            .collect()
+    }
+
+    /// Water (liquid and ice) per cell as liquid-equivalent volume
+    /// fraction Θ_m = θ_w + (ρ_i/ρ_w) θ_i.
+    pub fn water_fractions(&self) -> Vec<f64> {
+        (0..self.psi.len())
+            .map(|i| self.cell(i, self.psi[i]).store)
+            .collect()
+    }
+
+    /// Water stored in the column (liquid and ice, as liquid), m.
     pub fn storage(&self) -> f64 {
-        self.water_contents()
+        self.water_fractions()
             .iter()
             .zip(&self.dz)
             .map(|(t, d)| t * d)
             .sum()
+    }
+
+    /// Hydraulic functions per cell.
+    pub fn soils(&self) -> &[Retention] {
+        &self.soil
+    }
+
+    /// Water that crossed each face during the last step, m, downward
+    /// positive; `n + 1` faces from the surface down.
+    pub fn face_water(&self) -> &[f64] {
+        &self.face_water
+    }
+
+    /// Freezing state for the next steps: `heads[i]` is the liquid head
+    /// that pore ice imposes in cell i at its temperature (generalised
+    /// Clapeyron, ψ_T = L_f (T − T_m)/(g T_m); +∞ for no ice) and
+    /// `ice_ratio[i]` = ρ_i/ρ_w. With ice present the liquid content is
+    /// θ(ψ_T), the rest of the water is ice, and the liquid flows under
+    /// ψ_T ("freezing = drying", Dall'Amico et al. 2011).
+    pub fn set_freezing(&mut self, heads: &[f64], ice_ratio: &[f64]) {
+        self.freeze_head.copy_from_slice(heads);
+        self.ice_ratio.copy_from_slice(ice_ratio);
+    }
+
+    /// Water state of cell `i` at total-water head `x`.
+    fn cell(&self, i: usize, x: f64) -> CellWater {
+        let soil = &self.soil[i];
+        let pt = self.freeze_head[i];
+        let pe = soil.air_entry();
+        let xe = x.min(pe);
+        let (mut tx, mut cx) = soil.theta(x);
+        if x >= pe {
+            // Specific storage of the saturated pores (from the air-entry
+            // head up, so a saturated cell always has some capacity).
+            let ss = soil.porosity() * water_weight_and_compressibility().0 * self.compressibility;
+            tx += ss * (x - pe);
+            cx += ss;
+        }
+        if pt < xe {
+            // Frozen: liquid set by temperature, the rest is ice.
+            let (tl, _) = soil.theta(pt);
+            let r = self.ice_ratio[i];
+            let (k, _) = soil.conductivity(pt);
+            CellWater {
+                store: tl + r * (tx - tl),
+                dstore: r * cx,
+                liquid: tl,
+                head: pt + (x - xe),
+                dhead: if x >= pe { 1.0 } else { 0.0 },
+                k,
+                dk: 0.0,
+            }
+        } else {
+            let (k, dk) = soil.conductivity(xe);
+            CellWater {
+                store: tx,
+                dstore: cx,
+                liquid: tx,
+                head: x,
+                dhead: 1.0,
+                k,
+                dk: if x < pe { dk } else { 0.0 },
+            }
+        }
+    }
+
+    /// Conductivity at the far side of a boundary face held at head `h`,
+    /// seen through cell `i`'s ice.
+    fn boundary_k(&self, i: usize, h: f64) -> f64 {
+        let pe = self.soil[i].air_entry();
+        self.soil[i]
+            .conductivity(h.min(pe).min(self.freeze_head[i]))
+            .0
     }
 
     /// Advances the column by `dt` s. `sink` is a volumetric sink per cell
@@ -390,7 +567,13 @@ impl SoilWaterColumn {
         if !dt.is_finite() || dt <= 0.0 {
             return Err(SoilWaterError::Invalid("dt must be > 0"));
         }
-        self.advance(dt, top, bottom, sink, 0)
+        self.face_water.iter_mut().for_each(|w| *w = 0.0);
+        let saved = self.face_water.clone();
+        let out = self.advance(dt, top, bottom, sink, 0);
+        if out.is_err() {
+            self.face_water = saved;
+        }
+        out
     }
 
     fn advance(
@@ -478,6 +661,15 @@ impl SoilWaterColumn {
     ) -> WaterStep {
         self.psi = psi;
         let q_bot = self.bottom_flux(bottom).0;
+        let n = self.psi.len();
+        self.face_water[0] += q_top * dt;
+        for i in 0..n - 1 {
+            let (a, b) = (self.cell(i, self.psi[i]), self.cell(i + 1, self.psi[i + 1]));
+            let gap = self.depth[i + 1] - self.depth[i];
+            self.face_water[i + 1] +=
+                dt * self.face_mean.of(a.k, b.k).0 * (1.0 - (b.head - a.head) / gap);
+        }
+        self.face_water[n] += q_bot * dt;
         let extracted = if sink.is_empty() {
             0.0
         } else {
@@ -501,22 +693,85 @@ impl SoilWaterColumn {
 
     fn bottom_flux_at(&self, bottom: BottomBoundary, psi: f64) -> (f64, f64) {
         let n = self.psi.len() - 1;
+        let c = self.cell(n, psi);
         match bottom {
             BottomBoundary::NoFlow => (0.0, 0.0),
-            BottomBoundary::FreeDrainage => self.soil[n].conductivity(psi),
+            BottomBoundary::FreeDrainage => (c.k, c.dk),
             BottomBoundary::Head(hb) => {
-                let (k, dk) = self.soil[n].conductivity(psi);
-                let (kb, _) = self.soil[n].conductivity(hb);
-                let kf = 0.5 * (k + kb);
+                let kb = self.boundary_k(n, hb);
+                let (kf, w, _) = self.face_mean.of(c.k, kb);
                 let half = 0.5 * self.dz[n];
-                let g = 1.0 - (hb - psi) / half;
-                (kf * g, 0.5 * dk * g + kf / half)
+                let g = 1.0 - (hb - c.head) / half;
+                (kf * g, w * c.dk * g + kf * c.dhead / half)
             }
         }
     }
 
-    /// Newton solve of the implicit step. Returns the new heads, the
-    /// downward flux through the surface and the iteration count.
+    /// Residual (m/s per cell, positive = excess of storage over net
+    /// inflow) and tridiagonal Jacobian at heads `psi`; also the surface
+    /// flux.
+    #[allow(clippy::too_many_arguments)]
+    fn assemble(
+        &self,
+        psi: &[f64],
+        old: &[f64],
+        dt: f64,
+        top: Top,
+        bottom: BottomBoundary,
+        sink: &[f64],
+        a: &mut Assembly,
+    ) {
+        let n = psi.len();
+        let props: Vec<CellWater> = (0..n).map(|i| self.cell(i, psi[i])).collect();
+        for i in 0..n {
+            let c = props[i];
+            let s = sink.get(i).copied().unwrap_or(0.0);
+            a.res[i] = self.dz[i] * (c.store - old[i]) / dt + self.dz[i] * s;
+            a.di[i] = self.dz[i] * c.dstore / dt;
+            a.lo[i] = 0.0;
+            a.up[i] = 0.0;
+        }
+        // Interior faces: q = K_f (1 − (ψ_{i+1} − ψ_i)/Δ), downward.
+        for i in 0..n - 1 {
+            let (ca, cb) = (props[i], props[i + 1]);
+            let (kf, wa, wb) = self.face_mean.of(ca.k, cb.k);
+            let gap = self.depth[i + 1] - self.depth[i];
+            let g = 1.0 - (cb.head - ca.head) / gap;
+            let q = kf * g;
+            let dq_da = wa * ca.dk * g + kf * ca.dhead / gap;
+            let dq_db = wb * cb.dk * g - kf * cb.dhead / gap;
+            // Out of cell i, into cell i+1.
+            a.res[i] += q;
+            a.di[i] += dq_da;
+            a.up[i] += dq_db;
+            a.res[i + 1] -= q;
+            a.di[i + 1] -= dq_db;
+            a.lo[i + 1] -= dq_da;
+        }
+        let (q_top, dq_top) = match top {
+            Top::Flux(r) => (r, 0.0),
+            Top::Head(h) => {
+                let c = props[0];
+                let (kf, w, _) = self.face_mean.of(c.k, self.boundary_k(0, h));
+                let half = 0.5 * self.dz[0];
+                let g = 1.0 - (c.head - h) / half;
+                (kf * g, w * c.dk * g - kf * c.dhead / half)
+            }
+        };
+        a.res[0] -= q_top;
+        a.di[0] -= dq_top;
+        let (q_bot, dq_bot) = self.bottom_flux_at(bottom, psi[n - 1]);
+        a.res[n - 1] += q_bot;
+        a.di[n - 1] += dq_bot;
+        a.q_top = q_top;
+        a.norm = a.res.iter().map(|r| (r * dt).abs()).fold(0.0, f64::max);
+    }
+
+    /// Newton solve of the implicit step, with backtracking on the largest
+    /// cell imbalance (the hydraulic functions have kinks at air entry and
+    /// at the freezing head, where a full Newton step can cycle). Returns
+    /// the new heads, the downward flux through the surface and the
+    /// iteration count.
     fn solve(
         &self,
         dt: f64,
@@ -525,116 +780,104 @@ impl SoilWaterColumn {
         sink: &[f64],
     ) -> Option<(Vec<f64>, f64, usize)> {
         let n = self.psi.len();
-        let old: Vec<f64> = self
-            .soil
-            .iter()
-            .zip(&self.psi)
-            .map(|(s, &p)| s.theta(p).0)
-            .collect();
+        let old: Vec<f64> = (0..n).map(|i| self.cell(i, self.psi[i]).store).collect();
         let mut psi = self.psi.clone();
-        let mut res = vec![0.0; n];
-        let (mut lo, mut di, mut up) = (vec![0.0; n], vec![0.0; n], vec![0.0; n]);
+        let mut a = Assembly::new(n);
+        let mut trial = Assembly::new(n);
+        self.assemble(&psi, &old, dt, top, bottom, sink, &mut a);
         let mut polished = false;
         for iter in 0..self.max_iterations {
-            // Cell properties.
-            let props: Vec<_> = (0..n)
-                .map(|i| {
-                    (
-                        self.soil[i].theta(psi[i]),
-                        self.soil[i].conductivity(psi[i]),
-                    )
-                })
-                .collect();
-            for i in 0..n {
-                let ((th, c), _) = props[i];
-                let s = sink.get(i).copied().unwrap_or(0.0);
-                res[i] = self.dz[i] * (th - old[i]) / dt + self.dz[i] * s;
-                di[i] = self.dz[i] * c / dt;
-                lo[i] = 0.0;
-                up[i] = 0.0;
-            }
-            // Interior faces: q = K_f (1 − (ψ_{i+1} − ψ_i)/Δ), downward.
-            for i in 0..n - 1 {
-                let (_, (ka, dka)) = props[i];
-                let (_, (kb, dkb)) = props[i + 1];
-                let kf = 0.5 * (ka + kb);
-                let gap = self.depth[i + 1] - self.depth[i];
-                let g = 1.0 - (psi[i + 1] - psi[i]) / gap;
-                let q = kf * g;
-                let dq_da = 0.5 * dka * g + kf / gap;
-                let dq_db = 0.5 * dkb * g - kf / gap;
-                // Out of cell i, into cell i+1.
-                res[i] += q;
-                di[i] += dq_da;
-                up[i] += dq_db;
-                res[i + 1] -= q;
-                di[i + 1] -= dq_db;
-                lo[i + 1] -= dq_da;
-            }
-            // Surface.
-            let (q_top, dq_top) = match top {
-                Top::Flux(r) => (r, 0.0),
-                Top::Head(h) => {
-                    let (_, (k0, dk0)) = props[0];
-                    let (kh, _) = self.soil[0].conductivity(h);
-                    let kf = 0.5 * (k0 + kh);
-                    let half = 0.5 * self.dz[0];
-                    let g = 1.0 - (psi[0] - h) / half;
-                    (kf * g, 0.5 * dk0 * g - kf / half)
-                }
-            };
-            res[0] -= q_top;
-            di[0] -= dq_top;
-            // Base.
-            let (q_bot, dq_bot) = self.bottom_flux_at(bottom, psi[n - 1]);
-            res[n - 1] += q_bot;
-            di[n - 1] += dq_bot;
-
-            let norm = res.iter().map(|r| (r * dt).abs()).fold(0.0, f64::max);
-            if !norm.is_finite() {
+            if !a.norm.is_finite() {
                 return None;
             }
-            if norm <= self.tolerance && iter > 0 {
+            if a.norm <= self.tolerance {
                 // One more Newton update past the tolerance takes the
                 // balance down to round-off.
-                if polished {
-                    return Some((psi, q_top, iter));
+                if polished || a.norm == 0.0 {
+                    return Some((psi, a.q_top, iter));
                 }
                 polished = true;
             }
-            let delta = thomas(&lo, &di, &up, &res)?;
-            let mut biggest: f64 = 0.0;
+            // A cell that neither stores nor passes water has an empty
+            // row: it can only balance with no net inflow, and its head is
+            // then left as it is.
             for i in 0..n {
-                let d = delta[i];
-                biggest = biggest.max(d.abs() / (1.0 + psi[i].abs()));
-                psi[i] -= d;
+                if a.di[i] == 0.0 && a.lo[i] == 0.0 && a.up[i] == 0.0 {
+                    if a.res[i] != 0.0 {
+                        return None;
+                    }
+                    a.di[i] = 1.0;
+                }
             }
-            if !biggest.is_finite() {
+            let delta = thomas(&a.lo, &a.di, &a.up, &a.res)?;
+            if delta.iter().any(|d| !d.is_finite()) {
                 return None;
             }
-            if biggest < 1e-15 {
-                // Update at round-off: accept if the balance is tight.
-                if norm <= 1e3 * self.tolerance {
-                    let q = q_top_at(self, top, &psi);
-                    return Some((psi, q, iter));
+            let mut lambda = 1.0;
+            let mut next = psi.clone();
+            for _ in 0..30 {
+                for i in 0..n {
+                    next[i] = psi[i] - lambda * delta[i];
                 }
+                self.assemble(&next, &old, dt, top, bottom, sink, &mut trial);
+                if trial.norm <= a.norm || trial.norm <= self.tolerance {
+                    break;
+                }
+                lambda *= 0.5;
+            }
+            let moved = next
+                .iter()
+                .zip(&psi)
+                .fold(0.0f64, |m, (x, y)| m.max((x - y).abs() / (1.0 + y.abs())));
+            psi.copy_from_slice(&next);
+            std::mem::swap(&mut a, &mut trial);
+            if moved < 1e-15 && a.norm <= 1e3 * self.tolerance {
+                // Update at round-off: accept if the balance is tight.
+                return Some((psi, a.q_top, iter));
             }
         }
         None
     }
 }
 
-/// Surface flux for given heads (used when Newton stops on a round-off
-/// update).
-fn q_top_at(col: &SoilWaterColumn, top: Top, psi: &[f64]) -> f64 {
-    match top {
-        Top::Flux(r) => r,
-        Top::Head(h) => {
-            let (k0, _) = col.soil[0].conductivity(psi[0]);
-            let (kh, _) = col.soil[0].conductivity(h);
-            0.5 * (k0 + kh) * (1.0 - (psi[0] - h) / (0.5 * col.dz[0]))
+/// Residual and Jacobian of one Newton iterate.
+#[derive(Debug, Clone)]
+struct Assembly {
+    res: Vec<f64>,
+    lo: Vec<f64>,
+    di: Vec<f64>,
+    up: Vec<f64>,
+    q_top: f64,
+    norm: f64,
+}
+
+impl Assembly {
+    fn new(n: usize) -> Self {
+        Self {
+            res: vec![0.0; n],
+            lo: vec![0.0; n],
+            di: vec![0.0; n],
+            up: vec![0.0; n],
+            q_top: 0.0,
+            norm: f64::INFINITY,
         }
     }
+}
+
+/// Water state of one cell at a given total-water head.
+#[derive(Debug, Clone, Copy)]
+struct CellWater {
+    /// Liquid-equivalent water fraction Θ_m and dΘ_m/dx.
+    store: f64,
+    dstore: f64,
+    /// Liquid water fraction θ_w.
+    liquid: f64,
+    /// Head driving the liquid, ψ_l, and dψ_l/dx.
+    head: f64,
+    dhead: f64,
+    /// Liquid conductivity and dK/dx.
+    k: f64,
+    dk: f64,
 }
 
 /// Tridiagonal solve; None on a zero pivot.

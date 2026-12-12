@@ -3,7 +3,7 @@
 
 use worldsim_coupling::soil::SoilTexture;
 use worldsim_coupling::soil_water::{
-    BottomBoundary, Retention, SoilWaterColumn, TopBoundary, WaterStep,
+    BottomBoundary, FaceMean, Retention, SoilWaterColumn, TopBoundary, WaterStep,
 };
 use worldsim_verify::observed_orders;
 
@@ -91,11 +91,21 @@ fn gardner_steady(q: f64, z: f64) -> f64 {
 
 #[test]
 fn steady_infiltration_matches_closed_form() {
+    steady_infiltration(FaceMean::Arithmetic);
+}
+
+#[test]
+fn steady_infiltration_with_harmonic_faces() {
+    steady_infiltration(FaceMean::Harmonic);
+}
+
+fn steady_infiltration(mean: FaceMean) {
     let (len, q) = (2.0, 0.5e-6);
     let mut errors = Vec::new();
     let mut hs = Vec::new();
     for n in [20usize, 40, 80, 160] {
         let mut col = SoilWaterColumn::uniform(GARDNER, len, n, -0.5).unwrap();
+        col.face_mean = mean;
         let top = TopBoundary::Supply {
             rate: q,
             dry_head: -100.0,
@@ -194,7 +204,12 @@ fn ponded_infiltration_tends_to_saturated_conductivity() {
 }
 
 fn celia(n: usize, dt: f64) -> (SoilWaterColumn, f64) {
+    celia_with(n, dt, FaceMean::Arithmetic)
+}
+
+fn celia_with(n: usize, dt: f64, mean: FaceMean) -> (SoilWaterColumn, f64) {
     let mut col = SoilWaterColumn::uniform(CELIA, 0.40, n, -0.615).unwrap();
+    col.face_mean = mean;
     let s0 = col.storage();
     let mut total = ZERO;
     let steps = (360.0 / dt).round() as usize;
@@ -246,6 +261,12 @@ fn celia_problem_matches_independent_solution() {
     );
     assert!(df <= 0.3);
     assert!(dc <= 3.0);
+    let (fine, _) = celia_with(400, 1.0, FaceMean::Harmonic);
+    let (coarse, _) = celia_with(40, 10.0, FaceMean::Harmonic);
+    let (df, dc) = (max_diff(&fine), max_diff(&coarse));
+    eprintln!("harmonic faces: 0.1 cm / 1 s: {df:.3} cm; 1 cm / 10 s: {dc:.3} cm");
+    assert!(df <= 0.3);
+    assert!(dc <= 5.0);
 }
 
 #[test]

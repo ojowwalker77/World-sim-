@@ -51,6 +51,9 @@
 //!   (mixed form, exact water balance), with infiltration-excess runoff,
 //!   supply-limited evaporation and free or water-table drainage. Model
 //!   card: `soil-water.md`.
+//! - [`ground`]: soil water and heat together, with pore water freezing
+//!   and thawing ("freezing = drying", Dall'Amico et al. 2011), exact
+//!   water and energy balance. Model card: `frozen-ground.md`.
 //! - [`atmosphere_surface`]: runs land and sea-ice tiles under the global
 //!   atmosphere (`worldsim_fluids::primitive`), exchanging fluxes and
 //!   implicit corrections each step. Model card:
@@ -71,6 +74,7 @@ pub mod conduction2d;
 mod enthalpy_column;
 pub mod flame;
 pub mod fluid_solid;
+pub mod ground;
 pub mod interface;
 pub mod phase_change;
 pub mod sea_ice;
