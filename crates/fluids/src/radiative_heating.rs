@@ -14,8 +14,11 @@
 //! energy the model gains: ∫ c_p,m Ṫ Δp/g = net flux into the column.
 //! Sunlight is the exact time mean of cos θ₀ over
 //! [t, t + averaging] ([`solar::mean_cos_zenith`]), starting from the
-//! Julian date of model time zero. The surface skin temperature is
-//! prescribed (no surface energy budget yet).
+//! Julian date of model time zero. The surface skin temperature, albedo
+//! and emissivity come from the coupled surface
+//! ([`crate::primitive::PrimitiveEquations::set_surface`]) when there is
+//! one, otherwise from the prescribed values given here. The surface
+//! fluxes (SW and LW, up and down) are reported in the surface exchange.
 //!
 //! Model card: `docs/models/primitive-equations.md` (radiation section).
 
@@ -111,7 +114,10 @@ impl<L: LongwaveOptics, S: ShortwaveOptics> RadiativeHeating<L, S> {
             p_half: &p_half,
             t_layer: col.t,
             t_half: None,
-            t_surface: (self.surface_temperature)(col.lat, col.lon),
+            t_surface: match col.surface {
+                Some(s) => s.t_skin,
+                None => (self.surface_temperature)(col.lat, col.lon),
+            },
             cp: col.cp,
             gravity: col.gravity,
             q_vapour: col.q,
@@ -121,7 +127,14 @@ impl<L: LongwaveOptics, S: ShortwaveOptics> RadiativeHeating<L, S> {
                 n2o: self.well_mixed[2],
                 o3: &o3,
             },
-            surface: self.surface,
+            surface: match col.surface {
+                Some(s) => Surface {
+                    albedo_direct: s.albedo_direct,
+                    albedo_diffuse: s.albedo_diffuse,
+                    emissivity: s.emissivity,
+                },
+                None => self.surface,
+            },
             cos_zenith: sun.cos_zenith_sunlit,
             toa_solar_flux: sun.normal_flux * sun.sunlit_fraction,
         };
@@ -138,6 +151,11 @@ impl<L: LongwaveOptics, S: ShortwaveOptics> ColumnForcing for RadiativeHeating<L
         for k in 0..col.sigma.len() {
             out.dt[k] += r.dtdt_sw[k] + r.dtdt_lw[k];
         }
+        let k = col.sigma.len();
+        out.surface.sw_down += r.sw_down[k];
+        out.surface.sw_up += r.sw_up[k];
+        out.surface.lw_down += r.lw_down[k];
+        out.surface.lw_up += r.lw_up[k];
     }
 }
 
