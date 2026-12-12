@@ -18,8 +18,11 @@
 //!   partition sums.
 //! - [`lineshape`]: Faddeeva function, Voigt, Doppler and Lorentz profiles.
 //! - [`lbl`]: line-by-line absorption cross sections.
+//! - [`lbl_longwave`]: line-by-line longwave reference fluxes of a column.
+//! - [`multigrid`]: multigrid summation of many lines on a fine grid.
 //! - [`continuum`]: the MT_CKD 4.3 water-vapour continuum.
 //! - [`continua`]: the MT_CKD 4.3 CO₂, O₃, O₂ and N₂ continua.
+//! - [`ckdmip`]: the CKDMIP benchmark profiles and reference fluxes.
 //! - [`quadrature`]: Gauss–Legendre rules.
 //!
 //! Gas absorption (line-by-line reference here, a k-distribution next)
@@ -28,13 +31,16 @@
 //! Model cards: `docs/models/radiative-transfer.md`,
 //! `docs/models/gas-absorption.md`.
 
+pub mod ckdmip;
 pub mod column;
 pub mod continua;
 pub mod continuum;
 pub mod hitran;
 pub mod lbl;
+pub mod lbl_longwave;
 pub mod lineshape;
 pub mod longwave;
+pub mod multigrid;
 pub mod planck;
 pub mod quadrature;
 pub mod rayleigh;

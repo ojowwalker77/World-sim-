@@ -11,7 +11,10 @@ solar reference spectrum (`solar_spectrum`) and the tooling that fetches
 HITRAN2024 line lists with recorded hashes. Part 2c adds the other
 continua of MT_CKD 4.3 (`continua`): CO₂, collision-induced O₂ and N₂
 bands, the O₂ Herzberg and far-UV continua and the O₃ Chappuis,
-Hartley–Huggins and Hartley bands.
+Hartley–Huggins and Hartley bands. Part 3a adds the line-by-line
+longwave reference for a column (`lbl_longwave`), the multigrid line
+summation that makes it affordable (`multigrid`) and the CKDMIP benchmark
+(`ckdmip`, `data/ckdmip`).
 
 ## Governing equations
 Cross section per molecule of a gas, at wavenumber ν:
@@ -28,6 +31,18 @@ Cross section per molecule of a gas, at wavenumber ν:
 - Wings: each line is evaluated within ±25 cm⁻¹ of its centre. For water
   vapour the profile value at 25 cm⁻¹ is subtracted inside the cut (the
   "pedestal"), the convention that defines the MT_CKD continuum.
+- Column reference (`lbl_longwave`, LBLRTM's conventions, `oprop.f90`
+  `CONVF4`/`RADFN`): every gas cut at 25 cm⁻¹ with the Lorentz pedestal
+  L(25 cm⁻¹) subtracted, CO₂ with (2 − Δ²/c²)L(c), which matches value and
+  slope at the cut; the Van Vleck–Huber form
+  k(ν) = N S(T) R(ν,T)/R(ν*,T) [g(ν − ν*) + g(ν + ν*)] (the mirror term
+  only reaches ν ≥ 0 for ν* < 25 cm⁻¹), so the line-centre intensity is
+  exactly S(T); plus the continua. Layer amounts N = x Δp N_A/(g₀ M) with
+  CKDMIP's M = 28.970 g mol⁻¹.
+- Longwave transfer (no scattering): for each Gauss–Legendre angle μ,
+  I_out = I_in e^{−τ/μ} + B_exit(1 − f) + B_entry(f − e^{−τ/μ}),
+  f = (1 − e^{−τ/μ})/(τ/μ), the Planck source linear in τ between the
+  half-level temperatures; F = Σ 2π wᵢ μᵢ Iᵢ.
 
 | Symbol | Meaning | SI unit |
 | --- | --- | --- |
@@ -115,6 +130,21 @@ partition of the spectrum, in λ or ν, sums exactly to the total.
   doi:10.1016/j.jqsrt.2026.109807, fetched by
   `tools/radiation/fetch_hitran.py`; hashes in
   `crates/radiation/data/hitran/MANIFEST.txt`.
+- Column benchmark: CKDMIP, Hogan & Matricardi, Geosci. Model Dev. 13,
+  6501 (2020), doi:10.5194/gmd-13-6501-2020; Evaluation-1 profiles and
+  LBLRTM fluxes from aux.ecmwf.int/ecpds/home/ckdmip (vendored by
+  `tools/radiation/gen_ckdmip.py` with SHA-256 of every file). The
+  4-angle flux files were written by CKDMIP software 0.8 (their
+  `history`), whose n-stream solver had an upwelling bug fixed in 1.1
+  (CHANGELOG of github.com/rjhogan/ckdmip, commit b33c96b, read
+  2026-12-12; flux code `src/longwave_fluxes.F90`).
+- Independent line-by-line check: AER LBLRTM v12.17 (github.com/AER-RC/LBLRTM,
+  commit a85ac73) and LNFL v3.2 (AER-RC/LNFL, commit e79c278), Clough et
+  al., JQSRT 91, 233 (2005), built from source and run by
+  `tools/radiation/gen_lblrtm_layer_reference.py`.
+- Window continuum change since MT_CKD 3.2: Mlawer et al., "A more
+  transparent infrared window", J. Geophys. Res. Atmos. 129, e2024JD041366
+  (2024), doi:10.1029/2024JD041366.
 - Constants: CODATA 2022 via `worldsim-constants`.
 
 ## Parameters
@@ -148,6 +178,31 @@ apart from the profile area beyond the cut-off.
   next to |w|, and this keeps it at full relative precision.
 - Cross sections: direct summation over lines on a caller-supplied
   ascending grid, with each line's range found by binary search.
+- Faddeeva function for |z| ≥ 10 (far wings, and the whole of a strongly
+  pressure-broadened line): the asymptotic series, 2–9 terms by |z|, with
+  e^{−z²} added only near the real axis (y < 1) where it is not negligible.
+- Column reference: multigrid summation (`multigrid`). Level k has spacing
+  4ᵏh₀; a line is evaluated exactly on level k within 64 spacings of its
+  centre, and level k stores the difference from the cubic interpolation of
+  the line's own samples on level k + 1, so after interpolating down, level
+  0 is exact within 64 h₁ of every line and a cubic interpolation of smooth
+  far wings elsewhere. Each line stops at the first level whose radius
+  reaches the cut-off or beyond which less than its share of the budget of
+  area lies (rigorous Lorentz + Gauss tail bound). Cost per line and layer:
+  ~128 Voigt evaluations per level, about 4–7 levels.
+- h₀ per layer and 5 cm⁻¹ block: the largest power-of-two multiple of the
+  output spacing below a quarter of the narrowest Voigt half width near the
+  block (LBLRTM's `SAMPLE = 4`) and 0.02 cm⁻¹; level 0 is interpolated
+  (four-point Lagrange) to the output grid, which is CKDMIP's: 0.0002 cm⁻¹
+  below 1300, 0.001 to 1700, 0.005 to 3260 cm⁻¹ (7.2 million points).
+- Weak lines: per gas and layer, the weakest are dropped while the sum of
+  N S φ (φ = largest R(ν)/R(ν*) within the cut) stays below half the
+  layer's share of 0.002 cm⁻¹; the other half bounds the cut wings. The
+  dropped ∫τ dν per gas over the column is at most 0.002 cm⁻¹ (flux error
+  ≲ 2πB·0.002 cm⁻¹ ≈ 0.006 W m⁻²).
+- Optical depths are kept in four groups (H₂O+O₃+O₂+N₂, CO₂, CH₄, N₂O)
+  so that concentration scenarios are scale factors, as in CKDMIP; this
+  neglects the change of self-broadening with the scaled gas (x ≤ 0.2 %).
 
 ## Verification
 | Test | Reference | Tolerance | Status |
@@ -169,6 +224,10 @@ apart from the profile area beyond the cut-off.
 | HSRS integral 202–2730 nm | 1324.94 W m⁻², TSIS-1 SIM/CSIM (Coddington et al. 2021 §4.1) | 0.2 % | pass (+0.06 %) |
 | HSRS total, 115 nm–200 µm | TSI 1360.8 ± 0.5 W m⁻² (TIM, Kopp & Lean 2011) | 0.3 % | pass (1361.49, +0.05 %) |
 | Band integrals partition the total; E_ν = E_λ λ² | exact | 10⁻¹³, 10⁻⁶ | pass |
+| Layer optical depths, column 0, layers 3/20/35/53, 11 windows of 10 cm⁻¹ (500–3000 cm⁻¹), same HITRAN2024 lines and MT_CKD 4.3 | LBLRTM v12.17 built from source (`tools/radiation/gen_lblrtm_layer_reference.py`) | mean τ 2·10⁻³ rel, mean transmittance 3·10⁻⁴ | pass (1.1·10⁻³, 1.9·10⁻⁴) |
+| Longwave fluxes, 50 CKDMIP Evaluation-1 columns, present day (CFC effect removed) | CKDMIP LBLRTM fluxes: 1-angle (1.66) for upward, 4-angle and 1-angle for downward | OLR rms 1.0, max 2.5; upward rms 1.0, max 3; surface down \|mean\| 1.5, rms 3, max 6; downward all levels rms 1.2, max 15 W m⁻² | pass (OLR −0.43 mean, 0.73 rms, 1.9 max; upward 0.70 rms; surface down −0.75 mean, 2.1 rms, 4.9 max; downward 0.79 rms, 11.7 max) |
+| Heating rates, same columns | as above | rms 0.2 K/day (≥ 100 hPa), 0.08 K/day (0.02–100 hPa) | pass (0.12, 0.047) |
+| Forcing, CO₂ 280→560 and 180→2240 ppm, CH₄ 350→3500 ppb, N₂O 190→540 ppb, TOA and surface | as above | rms ≈ 2× measured | pass (TOA 0.030/0.118/0.017/0.009, surface 0.070/0.254/0.028/0.014 W m⁻²) |
 
 The HAPI tolerance is set by HAPI's own Voigt routine, which is 2.4·10⁻⁵
 from mpmath near line centres for these parameters. HAPI's built-in second
@@ -189,9 +248,29 @@ with the Fortran where its state is the intended one (9100–10 000 cm⁻¹,
 CO₂ computed first). `CONTNM` also starts each band's output one output
 step above the band edge; those points are skipped.
 
-Pending: validation of column fluxes against
-the CKDMIP line-by-line benchmarks (LBLRTM, Hogan & Matricardi, GMD 13,
-6501 (2020)).
+### Column fluxes against CKDMIP
+The CKDMIP line-by-line fluxes (Hogan & Matricardi, GMD 13, 6501 (2020))
+were computed with LBLRTM, AER line file 3.6 and MT_CKD 3.2. The
+CKDMIP 4-angle flux files (software 0.8/0.9) carry an n-stream upwelling
+bug, fixed in CKDMIP 1.1 ("Fixed bug in n-stream longwave solver in
+upwelling"): their upward fluxes are shifted by one layer. We therefore
+compare upward fluxes and heating rates with the single-angle files
+(diffusivity 1.66, a separate routine) and our own single-angle run, and
+downward fluxes with both. With the 4-angle upward fluxes the OLR
+appears ~2 W m⁻² off; with the single-angle files it agrees to −0.4.
+
+The remaining differences are spectroscopic, not numerical: the same
+layer optical depths agree with LBLRTM 12.17 to 10⁻³ on identical lines
+(table above). The surface downward flux is ~0.7 W m⁻² lower than CKDMIP
+in the mean; we attribute it to the water-vapour continuum update from
+MT_CKD 3.2 to 4.3 (Mlawer et al. 2024, JGR e2024JD041366, describe the
+4.x revisions and their effect on downwelling longwave flux) plus the
+line-list change. A few isolated downward-flux differences of 5–12
+W m⁻² (columns 9, 17, 19, near the surface) occur at single half-levels
+where the water vapour mole fraction jumps tenfold between adjacent
+layers; they appear against both reference files, so they come from the
+layer treatment (CKDMIP's LBLRTM layer-mean optical depths and its
+linear-in-τ source versus ours), not from the angular quadrature.
 
 ## Known limitations
 - MT_CKD 4.3 was fitted with AER's line file (v3.8.1, HITRAN-based); used
@@ -201,8 +280,8 @@ the CKDMIP line-by-line benchmarks (LBLRTM, Hogan & Matricardi, GMD 13,
 - The MT_CKD CO₂ continuum is the complement of LBLRTM's CO₂ lines, which
   carry first-order line coupling (Lamouroux et al. 2015) from AER's line
   file; HITRAN2024 `.par` records do not, so CO₂ Q-branches (667, 720,
-  791 cm⁻¹) lack line mixing here. Its flux effect is quantified against
-  the CKDMIP line-by-line benchmark in part 3.
+  791 cm⁻¹) lack line mixing here. Its flux effect is within the CKDMIP
+  comparison above (CO₂ forcing errors ≤ 0.12 W m⁻² at TOA).
 - MT_CKD is defined to 20 000 cm⁻¹ (500 nm); the continuum is zero beyond.
 - The HSRS represents solar minimum (December 2019); solar-cycle
   variability (~0.1 % in total, several % in the UV) is not included.
