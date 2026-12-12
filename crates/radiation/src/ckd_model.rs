@@ -33,7 +33,8 @@
 
 use std::sync::OnceLock;
 
-use crate::column::{Column, LongwaveOptics, ShortwaveOptics};
+use crate::cloud_optics::{CloudOptics, ScatteringTable};
+use crate::column::{Column, LongwaveOptics, Optics, ShortwaveOptics};
 use crate::hitran::{isotopologues, molecule};
 
 /// Gases with their own concentration in [`MoleFractions`], in this order.
@@ -583,6 +584,51 @@ pub fn molar_mass_h2o() -> f64 {
     })
 }
 
+/// Liquid and ice cloud optics on the g points of a vendored model (ecRad
+/// defaults: Mie droplets and the Baum ice habit mixture, thick averaging).
+fn cloud_optics_of(model: &'static CkdModel) -> &'static (CloudOptics, CloudOptics) {
+    static LW: OnceLock<(CloudOptics, CloudOptics)> = OnceLock::new();
+    static SW: OnceLock<(CloudOptics, CloudOptics)> = OnceLock::new();
+    let cell = if std::ptr::eq(model, CkdModel::lw_climate()) {
+        &LW
+    } else if std::ptr::eq(model, CkdModel::sw_climate()) {
+        &SW
+    } else {
+        panic!("cloud optics are set up for the vendored ecCKD models only");
+    };
+    cell.get_or_init(|| {
+        (
+            CloudOptics::new(ScatteringTable::mie_droplet(), model, true),
+            CloudOptics::new(ScatteringTable::baum_ice(), model, true),
+        )
+    })
+}
+
+/// In-cloud optics of liquid and ice at g point `i`, combined and
+/// delta-Eddington scaled (ecRad `general_cloud_optics`).
+fn cloud_point(model: &'static CkdModel, i: usize, liquid: (f64, f64), ice: (f64, f64)) -> Optics {
+    let (l, c) = cloud_optics_of(model);
+    let (mut od, mut scat, mut scat_g) = (0.0, 0.0, 0.0);
+    for (opt, (wp, re)) in [(l, liquid), (c, ice)] {
+        if wp > 0.0 {
+            let (t, w, g) = opt.properties(i, wp, re);
+            od += t;
+            scat += t * w;
+            scat_g += t * w * g;
+        }
+    }
+    let g = if scat > 0.0 { scat_g / scat } else { 0.0 };
+    let f = g * g;
+    let od = od - scat * f;
+    let scat = scat * (1.0 - f);
+    let g = g / (1.0 + g);
+    Optics {
+        od,
+        ssa: if od > 0.0 { scat / od } else { 0.0 },
+        asym: g,
+    }
+}
+
 /// [`CkdModel`] as the longwave optics of [`crate::column`]: water vapour
 /// from the specific humidity as x = q M_air/M_H₂O (ecRad's conversion of a
 /// mass to a volume mixing ratio), the well-mixed gases and O₃ as given, no
@@ -631,6 +677,10 @@ impl LongwaveOptics for CkdLongwave {
         }
         m.planck_flux(col.t_surface, &mut f);
         f[i] / pi
+    }
+
+    fn cloud(&self, i: usize, liquid: (f64, f64), ice: (f64, f64)) -> Option<Optics> {
+        Some(cloud_point(self.model, i, liquid, ice))
     }
 }
 
@@ -695,6 +745,10 @@ impl ShortwaveOptics for CkdShortwave {
             asym[k] = 0.0;
         }
         m.solar_irradiance[i] / m.solar_irradiance.iter().sum::<f64>()
+    }
+
+    fn cloud(&self, i: usize, liquid: (f64, f64), ice: (f64, f64)) -> Option<Optics> {
+        Some(cloud_point(self.model, i, liquid, ice))
     }
 }
 
