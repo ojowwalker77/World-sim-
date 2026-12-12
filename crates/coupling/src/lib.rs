@@ -36,6 +36,10 @@
 //!   balance over land (a soil conduction column) and ocean (a TEOS-10
 //!   slab mixed layer), with implicit fluxes and exact energy and water
 //!   hand-over. Model card: `surface-energy-balance.md`.
+//! - [`sea_ice`]: thermodynamic sea ice on a slab ocean: an implicit
+//!   enthalpy column that freezes out of the mixed layer, melts at both
+//!   faces and drains back, conserving energy, water and salt exactly.
+//!   Model card: `sea-ice.md`.
 //! - [`analytic`]: exact solutions used as references (two bodies in
 //!   contact, the two-phase Neumann solution, the quenched cylinder) and
 //!   the error and Bessel functions.
@@ -52,6 +56,7 @@ pub mod flame;
 pub mod fluid_solid;
 pub mod interface;
 pub mod phase_change;
+pub mod sea_ice;
 pub mod splitting;
 pub mod surface;
 pub mod thermoelastic;
