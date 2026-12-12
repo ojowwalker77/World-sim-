@@ -1,10 +1,10 @@
 //! A procedural riverside town, the first scene for the miniature look.
 //!
 //! The layout (blocks of houses, a quay-walled river, a stone bridge and a
-//! domed hall) is generated from a seed; it is an invented town, not a
+//! town hall with a clock tower) is generated from a seed; it is an invented town, not a
 //! model of a real place. Every surface uses measured optical data: walls,
-//! roofs, stone and earth are ColorChecker paints (BabelColor), the dome
-//! and finials are gold (Johnson & Christy 1972), trees use the
+//! roofs, stone and earth are ColorChecker paints (BabelColor), the spire,
+//! clock faces and finials are gold (Johnson & Christy 1972), trees use the
 //! ColorChecker "foliage" patch, and the river is liquid water at the
 //! given temperature (IAPWS-95 + R9-97, Pope & Fry absorption).
 //!
@@ -43,7 +43,7 @@ pub mod mat {
     pub const BED: u32 = 8;
     /// Tree foliage.
     pub const FOLIAGE: u32 = 9;
-    /// White walls of the hall.
+    /// White walls of the town hall.
     pub const WHITE: u32 = 10;
     /// Window glass.
     pub const GLASS: u32 = 11;
@@ -62,7 +62,7 @@ pub struct TownLayout {
     pub bed_level: f64,
     /// Bridge position along x.
     pub bridge_x: f64,
-    /// Domed hall centre (x, z).
+    /// Town hall centre (x, z).
     pub hall: (f64, f64),
 }
 
@@ -246,60 +246,60 @@ fn bridge(m: &mut MeshBuilder, l: &TownLayout) {
 
 fn hall(m: &mut MeshBuilder, l: &TownLayout) {
     let (cx, cz) = l.hall;
-    // Two-storey wings and a raised centre.
+    // Town hall: a two-storey block with a hipped roof and corner
+    // pavilions, and a square clock tower with a gilded spire.
     m.cuboid(cx, cz, 42.0, 24.0, 0.0, 16.0, 0.0, mat::WHITE);
     m.cuboid(cx, cz, 44.0, 26.0, 16.0, 17.2, 0.0, mat::WHITE); // cornice
     windows(m, cx, cz, 42.0, 24.0, 0.0, 2, 8.0, 2.2, 4.6, 5.0);
-    for k in 0..24 {
-        let a = std::f64::consts::TAU * (k as f64 + 0.5) / 24.0;
-        let (s, c) = a.sin_cos();
-        let (px, pz) = (cx + 13.05 * c, cz - 13.05 * s);
-        // Drum windows: tall glass panes facing outward.
-        let t = Vec3::new(-s, 0.0, -c) * 0.8;
-        let b = Vec3::new(px, 19.5, pz);
-        let up = Vec3::new(0.0, 5.5, 0.0);
-        m.quad(b - t, b + t, b + t + up, b - t + up, mat::GLASS);
-    }
-    m.hip_roof(cx, cz, 43.0, 25.0, 17.2, 21.0, 0.0, mat::ROOF_A);
-    // Drum, dome, lantern and spire.
-    m.cylinder(cx, cz, 13.0, 17.0, 27.0, 48, mat::WHITE);
-    let r = 12.5;
-    let dome: Vec<(f64, f64)> = (0..=16)
-        .map(|i| {
-            let a = 0.5 * std::f64::consts::PI * i as f64 / 16.0;
-            (r * a.cos(), 27.0 + 1.25 * r * a.sin())
-        })
-        .collect();
-    m.lathe(cx, cz, &dome, 64, mat::GOLD);
-    m.cylinder(
-        cx,
-        cz,
-        2.2,
-        27.0 + 1.25 * r - 0.5,
-        27.0 + 1.25 * r + 4.0,
-        16,
-        mat::WHITE,
-    );
-    m.lathe(
-        cx,
-        cz,
-        &[(2.6, 27.0 + 1.25 * r + 4.0), (0.0, 27.0 + 1.25 * r + 11.0)],
-        16,
-        mat::GOLD,
-    );
-    // Corner pavilions with small gilded domes.
+    m.hip_roof(cx, cz, 43.0, 25.0, 17.2, 24.0, 0.0, mat::ROOF_A);
     for (sx, sz) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
         let (px, pz) = (cx + sx * 38.0, cz + sz * 20.0);
-        m.cylinder(px, pz, 4.0, 16.0, 21.0, 24, mat::WHITE);
-        let small: Vec<(f64, f64)> = (0..=8)
-            .map(|i| {
-                let a = 0.5 * std::f64::consts::PI * i as f64 / 8.0;
-                (4.0 * a.cos(), 21.0 + 5.0 * a.sin())
-            })
-            .collect();
-        m.lathe(px, pz, &small, 24, mat::GOLD);
-        m.lathe(px, pz, &[(0.8, 26.0), (0.0, 29.0)], 8, mat::GOLD);
+        m.cuboid(px, pz, 6.0, 6.0, 0.0, 20.0, 0.0, mat::WHITE);
+        m.hip_roof(px, pz, 6.6, 6.6, 20.0, 27.0, 0.0, mat::ROOF_A);
+        m.lathe(px, pz, &[(0.5, 27.0), (0.0, 29.5)], 8, mat::GOLD);
     }
+    // Clock tower on the south front.
+    let (tx, tz) = (cx, cz + 18.0);
+    m.cuboid(tx, tz, 6.0, 6.0, 0.0, 44.0, 0.0, mat::WHITE);
+    windows(m, tx, tz, 6.0, 6.0, 0.0, 4, 8.0, 1.6, 4.0, 4.0);
+    m.cuboid(tx, tz, 6.8, 6.8, 44.0, 45.5, 0.0, mat::WHITE);
+    // Belfry: four corner piers around an open stage.
+    for (sx, sz) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+        m.cuboid(
+            tx + sx * 5.0,
+            tz + sz * 5.0,
+            1.2,
+            1.2,
+            45.5,
+            53.0,
+            0.0,
+            mat::WHITE,
+        );
+    }
+    m.cuboid(tx, tz, 3.0, 3.0, 45.5, 51.0, 0.0, mat::ROOF_A); // bell chamber
+    m.cuboid(tx, tz, 6.8, 6.8, 53.0, 54.2, 0.0, mat::WHITE);
+    // Gilded clock faces on the four sides, just below the belfry.
+    for k in 0..4 {
+        let a = std::f64::consts::FRAC_PI_2 * k as f64;
+        let (s, c) = a.sin_cos();
+        let centre = Vec3::new(tx + 6.08 * c, 40.0, tz - 6.08 * s);
+        let t = Vec3::new(s, 0.0, c);
+        let up = Vec3::UP;
+        let r = 2.4;
+        for i in 0..24 {
+            let p0 = std::f64::consts::TAU * i as f64 / 24.0;
+            let p1 = std::f64::consts::TAU * (i + 1) as f64 / 24.0;
+            m.tri(
+                centre,
+                centre + (t * p0.cos() + up * p0.sin()) * r,
+                centre + (t * p1.cos() + up * p1.sin()) * r,
+                mat::GOLD,
+            );
+        }
+    }
+    // Gilded pyramidal spire and finial.
+    m.hip_roof(tx, tz, 6.6, 6.6, 54.2, 66.0, 0.0, mat::GOLD);
+    m.lathe(tx, tz, &[(0.6, 65.5), (0.0, 70.0)], 8, mat::GOLD);
 }
 
 fn houses(m: &mut MeshBuilder, l: &TownLayout) {
