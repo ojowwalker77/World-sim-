@@ -32,6 +32,7 @@
 
 use crate::clouds::{MicrophysicsColumn, WarmRain};
 use crate::sphere::{Planet, SphericalHarmonics};
+use crate::tracer_transport::{GaussianCells, TracerTransport};
 use rayon::prelude::*;
 use rustfft::num_complex::Complex;
 use worldsim_thermo::humid_air;
@@ -384,6 +385,12 @@ struct State {
     /// Condensate per species (cloud liquid, then cloud ice when the
     /// microphysics has ice) and level; empty without clouds.
     cloud: Vec<Vec<Vec<C64>>>,
+    /// With grid-point water transport: specific humidity per level on the
+    /// grid (instead of `q`).
+    gq: Vec<Vec<f64>>,
+    /// With grid-point water transport: condensate per species and level
+    /// on the grid (instead of `cloud`).
+    gcloud: Vec<Vec<Vec<f64>>>,
     lnps: Vec<C64>,
 }
 
@@ -391,6 +398,16 @@ impl State {
     fn axpy(&self, k: &State, s: f64) -> State {
         let f = |a: &[C64], b: &[C64]| a.iter().zip(b).map(|(x, y)| x + y * s).collect();
         let g = |a: &[Vec<C64>], b: &[Vec<C64>]| a.iter().zip(b).map(|(x, y)| f(x, y)).collect();
+        // Grid fields; an empty tendency adds nothing.
+        let r = |a: &[Vec<f64>], b: &[Vec<f64>]| -> Vec<Vec<f64>> {
+            if b.is_empty() {
+                return a.to_vec();
+            }
+            a.iter()
+                .zip(b)
+                .map(|(x, y)| x.iter().zip(y).map(|(p, q)| p + q * s).collect())
+                .collect()
+        };
         State {
             zeta: g(&self.zeta, &k.zeta),
             delta: g(&self.delta, &k.delta),
@@ -402,6 +419,16 @@ impl State {
                 .zip(&k.cloud)
                 .map(|(a, b)| g(a, b))
                 .collect(),
+            gq: r(&self.gq, &k.gq),
+            gcloud: if k.gcloud.is_empty() {
+                self.gcloud.clone()
+            } else {
+                self.gcloud
+                    .iter()
+                    .zip(&k.gcloud)
+                    .map(|(a, b)| r(a, b))
+                    .collect()
+            },
             lnps: f(&self.lnps, &k.lnps),
         }
     }
@@ -460,6 +487,10 @@ pub struct PrimitiveEquations {
     /// Water (kg) and energy (J) added so far by the spectral truncation
     /// of grid-point microphysics increments.
     defect: [f64; 2],
+    /// Grid-point transport of water (vapour and condensate), when on.
+    transport: Option<TracerTransport>,
+    /// Largest |factor − 1| of the global water fixer so far.
+    fixer: f64,
 }
 
 impl std::fmt::Debug for dyn ColumnForcing {
@@ -512,6 +543,8 @@ impl PrimitiveEquations {
                 temp: vec![zero.clone(); k],
                 q: Vec::new(),
                 cloud: Vec::new(),
+                gq: Vec::new(),
+                gcloud: Vec::new(),
                 lnps: zero,
             },
             t: 0.0,
@@ -524,6 +557,8 @@ impl PrimitiveEquations {
             rain: vec![0.0; size],
             latent: 0.0,
             defect: [0.0; 2],
+            transport: None,
+            fixer: 0.0,
         }
     }
 
@@ -578,12 +613,65 @@ impl PrimitiveEquations {
         self
     }
 
+    /// Moves water vapour and condensate on the grid with the conservative,
+    /// monotone flux-form semi-Lagrangian scheme of
+    /// [`crate::tracer_transport`] instead of spectrally, so that they stay
+    /// non-negative next to sharp cloud edges. Call after
+    /// [`PrimitiveEquations::with_moisture`]. Mixing ratios are those of
+    /// the transported air, and a global factor per species keeps the
+    /// model's water exactly conserved ([`PrimitiveEquations::water_fixer`];
+    /// docs/models/tracer-transport.md).
+    pub fn with_grid_point_water(mut self) -> Self {
+        assert!(self.moisture.is_some(), "model has no moisture");
+        let cells = GaussianCells::new(
+            self.sht.sin_latitudes(),
+            self.sht.weights(),
+            self.sht.nlon(),
+            self.planet.radius,
+        );
+        self.transport = Some(TracerTransport::new(cells, &self.half));
+        let sht = &self.sht;
+        self.state.gq = self.state.q.iter().map(|x| sht.synthesis(x)).collect();
+        self.state.gcloud = self
+            .state
+            .cloud
+            .iter()
+            .map(|c| c.iter().map(|x| sht.synthesis(x)).collect())
+            .collect();
+        self.state.q.clear();
+        self.state.cloud.clear();
+        self
+    }
+
+    /// Specific humidity of level k of state s on the grid.
+    fn humidity_grid(&self, s: &State, k: usize) -> Vec<f64> {
+        if self.transport.is_some() {
+            s.gq[k].clone()
+        } else {
+            self.sht.synthesis(&s.q[k])
+        }
+    }
+
+    /// Condensate species `sp` of level k of state s on the grid.
+    fn condensate_grid(&self, s: &State, sp: usize, k: usize) -> Vec<f64> {
+        if self.transport.is_some() {
+            s.gcloud[sp][k].clone()
+        } else {
+            self.sht.synthesis(&s.cloud[sp][k])
+        }
+    }
+
+    /// Number of condensate species carried.
+    fn species(&self) -> usize {
+        self.state.cloud.len().max(self.state.gcloud.len())
+    }
+
     /// Sets the specific humidity `q(λ, φ, σ)` (kg kg⁻¹) at the full levels.
     pub fn initialize_humidity(&mut self, q: impl Fn(f64, f64, f64) -> f64 + Sync) {
         assert!(self.moisture.is_some(), "model has no moisture");
         let (nlat, nlon) = (self.sht.nlat(), self.sht.nlon());
         let sigma = self.full_levels();
-        self.state.q = sigma
+        let grids: Vec<Vec<f64>> = sigma
             .par_iter()
             .map(|&s| {
                 let mut g = vec![0.0; nlat * nlon];
@@ -593,9 +681,14 @@ impl PrimitiveEquations {
                         g[j * nlon + i] = q(self.sht.longitude(i), lat, s);
                     }
                 }
-                self.sht.analysis(&g)
+                g
             })
             .collect();
+        if self.transport.is_some() {
+            self.state.gq = grids;
+        } else {
+            self.state.q = grids.iter().map(|g| self.sht.analysis(g)).collect();
+        }
     }
 
     /// (1/ε − 1, δ − 1) for moist air, zeros for dry air.
@@ -721,14 +814,15 @@ impl PrimitiveEquations {
             vc.push(v);
             tg.push(self.sht.synthesis(&self.state.temp[k]));
             if self.moisture.is_some() {
-                qg.push(self.sht.synthesis(&self.state.q[k]));
+                qg.push(self.humidity_grid(&self.state, k));
             }
         }
-        let cg = self
-            .state
-            .cloud
-            .iter()
-            .map(|c| c.iter().map(|x| self.sht.synthesis(x)).collect())
+        let cg = (0..self.species())
+            .map(|sp| {
+                (0..self.levels())
+                    .map(|k| self.condensate_grid(&self.state, sp, k))
+                    .collect()
+            })
             .collect();
         (lg, uc, vc, tg, qg, cg)
     }
@@ -881,8 +975,21 @@ impl PrimitiveEquations {
         self.t = 0.0;
     }
 
-    /// Tendency of a state.
-    fn tendency(&self, s: &State, time: f64) -> (State, Option<Vec<SurfaceExchange>>) {
+    /// Tendency of a state, the surface exchange of the column physics,
+    /// and, with grid-point water transport, the grid winds (U, V) = (u, v)
+    /// cos φ of every level.
+    #[allow(clippy::type_complexity)]
+    fn tendency(
+        &self,
+        s: &State,
+        time: f64,
+    ) -> (
+        State,
+        Option<Vec<SurfaceExchange>>,
+        Option<Vec<(Vec<f64>, Vec<f64>)>>,
+    ) {
+        let grid_water = self.transport.is_some();
+        let ns = s.cloud.len().max(s.gcloud.len());
         let sht = &self.sht;
         let a = self.planet.radius;
         let (r, kappa) = (self.gas.r, self.gas.kappa());
@@ -923,11 +1030,11 @@ impl PrimitiveEquations {
                 let delta = sht.synthesis(&s.delta[k]);
                 let temp = sht.synthesis(&s.temp[k]);
                 let q = if moist {
-                    sht.synthesis(&s.q[k])
+                    self.humidity_grid(s, k)
                 } else {
                     vec![0.0; size]
                 };
-                let qc: Vec<Vec<f64>> = s.cloud.iter().map(|c| sht.synthesis(&c[k])).collect();
+                let qc: Vec<Vec<f64>> = (0..ns).map(|sp| self.condensate_grid(s, sp, k)).collect();
                 let tv = (0..size).map(|i| temp[i] * (1.0 + virt * q[i])).collect();
                 let vgl: Vec<f64> = (0..size)
                     .map(|q| (u[q] * gx[q] + v[q] * gy[q]) / one_minus_mu2[q])
@@ -1010,7 +1117,7 @@ impl PrimitiveEquations {
             } else {
                 Vec::new()
             };
-            let cs: Vec<Vec<&[f64]>> = (0..s.cloud.len())
+            let cs: Vec<Vec<&[f64]>> = (0..ns)
                 .map(|w| lv.iter().map(|l| l.qc[w].as_slice()).collect())
                 .collect();
             self.column_tendencies(time, &lg, &us, &vs, &ts, &qs, &cs)
@@ -1066,7 +1173,7 @@ impl PrimitiveEquations {
                 let adv = sht.divergence_form(&tu, &tv, a);
                 let src = sht.analysis(&tsrc);
                 let dt: Vec<C64> = src.iter().zip(&adv).map(|(x, y)| x - y).collect();
-                let dq = if moist {
+                let dq = if moist && !grid_water {
                     let qu: Vec<f64> = (0..size).map(|q| l.u[q] * l.q[q]).collect();
                     let qv: Vec<f64> = (0..size).map(|q| l.v[q] * l.q[q]).collect();
                     let qsrc: Vec<f64> = (0..size)
@@ -1081,21 +1188,23 @@ impl PrimitiveEquations {
                 } else {
                     Vec::new()
                 };
-                // Condensate: advected like q, no forcing.
-                let dqc: Vec<Vec<C64>> =
-                    l.qc.iter()
-                        .enumerate()
-                        .map(|(sp, c)| {
-                            let cu: Vec<f64> = (0..size).map(|q| l.u[q] * c[q]).collect();
-                            let cv: Vec<f64> = (0..size).map(|q| l.v[q] * c[q]).collect();
-                            let csrc: Vec<f64> = (0..size)
-                                .map(|q| c[q] * l.delta[q] - vadv(4 + sp, k, q))
-                                .collect();
-                            let adv = sht.divergence_form(&cu, &cv, a);
-                            let src = sht.analysis(&csrc);
-                            src.iter().zip(&adv).map(|(x, y)| x - y).collect()
-                        })
-                        .collect();
+                // Condensate: advected like q, no forcing (spectral transport
+                // only; grid-point water moves after the step).
+                let spectral_cloud: &[Vec<f64>] = if grid_water { &[] } else { &l.qc };
+                let dqc: Vec<Vec<C64>> = spectral_cloud
+                    .iter()
+                    .enumerate()
+                    .map(|(sp, c)| {
+                        let cu: Vec<f64> = (0..size).map(|q| l.u[q] * c[q]).collect();
+                        let cv: Vec<f64> = (0..size).map(|q| l.v[q] * c[q]).collect();
+                        let csrc: Vec<f64> = (0..size)
+                            .map(|q| c[q] * l.delta[q] - vadv(4 + sp, k, q))
+                            .collect();
+                        let adv = sht.divergence_form(&cu, &cv, a);
+                        let src = sht.analysis(&csrc);
+                        src.iter().zip(&adv).map(|(x, y)| x - y).collect()
+                    })
+                    .collect();
                 (dz, dd, dt, dq, dqc)
             })
             .collect();
@@ -1104,11 +1213,22 @@ impl PrimitiveEquations {
         let mut temp = Vec::with_capacity(nk);
         let mut q = Vec::new();
         let mut cloud: Vec<Vec<Vec<C64>>> = vec![Vec::with_capacity(nk); s.cloud.len()];
+        // Grid-point water: only the column physics changes q within the
+        // step.
+        let gq: Vec<Vec<f64>> = match (grid_water, forced) {
+            (true, Some([.., fdq])) => fdq.clone(),
+            _ => Vec::new(),
+        };
+        let winds = grid_water.then(|| {
+            lv.iter()
+                .map(|l| (l.u.clone(), l.v.clone()))
+                .collect::<Vec<_>>()
+        });
         for (z, d, t, w, c) in out {
             zeta.push(z);
             delta.push(d);
             temp.push(t);
-            if moist {
+            if moist && !grid_water {
                 q.push(w);
             }
             for (sp, x) in c.into_iter().enumerate() {
@@ -1122,9 +1242,12 @@ impl PrimitiveEquations {
                 temp,
                 q,
                 cloud,
+                gq,
+                gcloud: Vec::new(),
                 lnps: sht.analysis(&dlnps),
             },
             forced_all.map(|(_, e)| e),
+            winds,
         )
     }
 
@@ -1134,16 +1257,20 @@ impl PrimitiveEquations {
         let s0 = self.state.clone();
         let t0 = self.t;
         self.step_dt = h;
-        let (k1, e1) = self.tendency(&s0, t0);
-        let (k2, e2) = self.tendency(&s0.axpy(&k1, 0.5 * h), t0 + 0.5 * h);
-        let (k3, e3) = self.tendency(&s0.axpy(&k2, 0.5 * h), t0 + 0.5 * h);
-        let (k4, e4) = self.tendency(&s0.axpy(&k3, h), t0 + h);
+        let (k1, e1, w1) = self.tendency(&s0, t0);
+        let (k2, e2, w2) = self.tendency(&s0.axpy(&k1, 0.5 * h), t0 + 0.5 * h);
+        let (k3, e3, w3) = self.tendency(&s0.axpy(&k2, 0.5 * h), t0 + 0.5 * h);
+        let (k4, e4, w4) = self.tendency(&s0.axpy(&k3, h), t0 + h);
         self.state = s0
             .axpy(&k1, h / 6.0)
             .axpy(&k2, h / 3.0)
             .axpy(&k3, h / 3.0)
             .axpy(&k4, h / 6.0);
         self.t += h;
+        if self.transport.is_some() {
+            let stages = [w1, w2, w3, w4].map(|w| w.expect("grid winds"));
+            self.transport_water(h, &s0, &stages);
+        }
         // Step-mean exchange with the RK4 weights: exactly what the
         // atmosphere received.
         for x in self.exchange.iter_mut() {
@@ -1171,6 +1298,95 @@ impl PrimitiveEquations {
         }
     }
 
+    /// Grid-point transport of water over a step from `s0` with the RK4
+    /// stage winds: the time-mean winds (RK4 weights) on the C grid drive
+    /// the flux-form semi-Lagrangian scheme, then the global water fixer.
+    fn transport_water(&mut self, h: f64, s0: &State, stages: &[Vec<(Vec<f64>, Vec<f64>)>; 4]) {
+        let transport = self.transport.as_ref().expect("grid-point water");
+        let (nlat, nlon) = (self.sht.nlat(), self.sht.nlon());
+        let size = nlat * nlon;
+        let mu = self.sht.sin_latitudes();
+        let me = transport.cells().mu_edges();
+        let weights = [1.0 / 6.0, 1.0 / 3.0, 1.0 / 3.0, 1.0 / 6.0];
+        let faces: Vec<(Vec<f64>, Vec<f64>)> = (0..self.levels())
+            .into_par_iter()
+            .map(|k| {
+                let mut um = vec![0.0; size];
+                let mut vm = vec![0.0; size];
+                for (st, w) in stages.iter().zip(weights) {
+                    for n in 0..size {
+                        um[n] += w * st[k].0[n];
+                        vm[n] += w * st[k].1[n];
+                    }
+                }
+                // East faces: u = U/cos φ averaged between neighbours.
+                let mut uf = vec![0.0; size];
+                for j in 0..nlat {
+                    let c = (1.0 - mu[j] * mu[j]).sqrt();
+                    for i in 0..nlon {
+                        let e = j * nlon + (i + 1) % nlon;
+                        uf[j * nlon + i] = 0.5 * (um[j * nlon + i] + um[e]) / c;
+                    }
+                }
+                // μ faces: V = v cos φ interpolated linearly in μ.
+                let mut vf = vec![0.0; (nlat + 1) * nlon];
+                for j in 1..nlat {
+                    let x = (me[j] - mu[j - 1]) / (mu[j] - mu[j - 1]);
+                    for i in 0..nlon {
+                        let (a, b) = (vm[(j - 1) * nlon + i], vm[j * nlon + i]);
+                        vf[j * nlon + i] = a + x * (b - a);
+                    }
+                }
+                (uf, vf)
+            })
+            .collect();
+        let (uf, vf): (Vec<Vec<f64>>, Vec<Vec<f64>>) = faces.into_iter().unzip();
+        let ps0: Vec<f64> = self
+            .sht
+            .synthesis(&s0.lnps)
+            .iter()
+            .map(|x| x.exp())
+            .collect();
+        let mut tracers = Vec::with_capacity(1 + self.state.gcloud.len());
+        tracers.push(std::mem::take(&mut self.state.gq));
+        tracers.append(&mut self.state.gcloud);
+        let moved = transport.step(h, &ps0, &uf, &vf, &mut tracers);
+        // Mixing ratios are Q/δp* of the transported air (a uniform q
+        // stays uniform). The model measures water with its spectral air
+        // mass, which differs from the transported one by the truncation of
+        // the two discretisations (Jöckel et al. 2001); a global factor per
+        // species restores the transported water exactly.
+        let ps = self.surface_pressure();
+        let column = |t: &[Vec<f64>], p: &[f64]| -> f64 {
+            let w: Vec<f64> = (0..size)
+                .map(|n| {
+                    p[n] * (0..self.levels())
+                        .map(|k| t[k][n] * self.dsig[k])
+                        .sum::<f64>()
+                })
+                .collect();
+            self.sht.integrate(&w)
+        };
+        let mut fixer = self.fixer;
+        for t in tracers.iter_mut() {
+            let target = column(t, &moved.surface_pressure);
+            let have = column(t, &ps);
+            if have != 0.0 {
+                let f = target / have;
+                fixer = fixer.max((f - 1.0).abs());
+                for lev in t.iter_mut() {
+                    for x in lev.iter_mut() {
+                        *x *= f;
+                    }
+                }
+            }
+        }
+        self.fixer = fixer;
+        let mut it = tracers.into_iter();
+        self.state.gq = it.next().expect("vapour");
+        self.state.gcloud = it.collect();
+    }
+
     /// Large-scale condensation: saturation adjustment of every grid point
     /// (p = σ p_s), condensate rained out at once. The increments of T and
     /// q are added to the spectral state; the rain and the energy change
@@ -1193,7 +1409,7 @@ impl PrimitiveEquations {
             .collect();
         let q_old: Vec<Vec<f64>> = (0..self.levels())
             .into_par_iter()
-            .map(|k| sht.synthesis(&st.q[k]))
+            .map(|k| self.humidity_grid(st, k))
             .collect();
         let inc: Vec<(Vec<f64>, Vec<f64>)> = (0..self.levels())
             .into_par_iter()
@@ -1235,12 +1451,18 @@ impl PrimitiveEquations {
                     * ((1.0 + d * (q0 + dq[i])) * (t0 + dt[i]) - (1.0 + d * q0) * t0);
             }
             let at = self.sht.analysis(dt);
-            let aq = self.sht.analysis(dq);
             for (x, y) in self.state.temp[k].iter_mut().zip(&at) {
                 *x += y;
             }
-            for (x, y) in self.state.q[k].iter_mut().zip(&aq) {
-                *x += y;
+            if self.transport.is_some() {
+                for (x, y) in self.state.gq[k].iter_mut().zip(dq) {
+                    *x += y;
+                }
+            } else {
+                let aq = self.sht.analysis(dq);
+                for (x, y) in self.state.q[k].iter_mut().zip(&aq) {
+                    *x += y;
+                }
             }
         }
         let a2 = self.planet.radius * self.planet.radius;
@@ -1267,8 +1489,17 @@ impl PrimitiveEquations {
                 .map(|k| sht.synthesis(&f[k]))
                 .collect()
         };
-        let (t0, q0) = (syn(&st.temp), syn(&st.q));
-        let c0: Vec<Vec<Vec<f64>>> = st.cloud.iter().map(syn).collect();
+        let grid_water = self.transport.is_some();
+        let (t0, q0) = if grid_water {
+            (syn(&st.temp), st.gq.clone())
+        } else {
+            (syn(&st.temp), syn(&st.q))
+        };
+        let c0: Vec<Vec<Vec<f64>>> = if grid_water {
+            st.gcloud.clone()
+        } else {
+            st.cloud.iter().map(syn).collect()
+        };
         let ns = c0.len();
         let results: Vec<_> = (0..ps.len())
             .into_par_iter()
@@ -1326,16 +1557,22 @@ impl PrimitiveEquations {
                 }
             }
         }
+        // Spectral increments: T always; water only with spectral transport
+        // (grid-point water takes its increments exactly).
+        let nspec = if grid_water { 1 } else { 2 + ns };
         let spec: Vec<Vec<Vec<C64>>> = inc
             .par_iter()
-            .map(|f| f.iter().map(|x| sht.analysis(x)).collect())
+            .map(|f| f[..nspec].iter().map(|x| sht.analysis(x)).collect())
             .collect();
         // What the truncation to the spectral state adds: water and
         // c_p,m T of the truncated minus the grid-point increments.
         let per_level: Vec<(Vec<f64>, Vec<f64>)> = (0..nk)
             .into_par_iter()
             .map(|k| {
-                let back: Vec<Vec<f64>> = spec[k].iter().map(|x| sht.synthesis(x)).collect();
+                let mut back: Vec<Vec<f64>> = spec[k].iter().map(|x| sht.synthesis(x)).collect();
+                if grid_water {
+                    back.extend(inc[k][1..].iter().cloned());
+                }
                 let (ta, qa) = (&back[0], &back[1]);
                 let (dt, dq) = (&inc[k][0], &inc[k][1]);
                 let mut w = vec![0.0; size];
@@ -1368,6 +1605,17 @@ impl PrimitiveEquations {
             for (x, y) in self.state.temp[k].iter_mut().zip(&f[0]) {
                 *x += y;
             }
+            if grid_water {
+                for (x, y) in self.state.gq[k].iter_mut().zip(&inc[k][1]) {
+                    *x += y;
+                }
+                for sp in 0..ns {
+                    for (x, y) in self.state.gcloud[sp][k].iter_mut().zip(&inc[k][2 + sp]) {
+                        *x += y;
+                    }
+                }
+                continue;
+            }
             for (x, y) in self.state.q[k].iter_mut().zip(&f[1]) {
                 *x += y;
             }
@@ -1378,6 +1626,13 @@ impl PrimitiveEquations {
             }
         }
         self.latent += self.sht.integrate(&heat) * a2;
+    }
+
+    /// Largest relative correction |f − 1| that the global water fixer of
+    /// grid-point transport has applied in one step so far (zero for
+    /// spectral transport).
+    pub fn water_fixer(&self) -> f64 {
+        self.fixer
     }
 
     /// Water (kg) and total energy (J, as in
@@ -1403,13 +1658,13 @@ impl PrimitiveEquations {
     }
 
     fn condensate_mass(&self, species: usize) -> f64 {
-        if self.state.cloud.len() <= species {
+        if self.species() <= species {
             return 0.0;
         }
         let ps = self.surface_pressure();
         let mut w = vec![0.0; ps.len()];
         for k in 0..self.levels() {
-            let c = self.sht.synthesis(&self.state.cloud[species][k]);
+            let c = self.condensate_grid(&self.state, species, k);
             for i in 0..ps.len() {
                 w[i] += c[i] * ps[i] * self.dsig[k];
             }
@@ -1433,7 +1688,7 @@ impl PrimitiveEquations {
         let mut w = vec![0.0; ps.len()];
         if self.moisture.is_some() {
             for k in 0..self.levels() {
-                let q = self.sht.synthesis(&self.state.q[k]);
+                let q = self.humidity_grid(&self.state, k);
                 for i in 0..ps.len() {
                     w[i] += q[i] * ps[i] * self.dsig[k];
                 }
@@ -1477,17 +1732,19 @@ impl PrimitiveEquations {
             temperature: sht.synthesis(&self.state.temp[k]),
             vorticity: sht.synthesis(&self.state.zeta[k]),
             humidity: if self.moisture.is_some() {
-                sht.synthesis(&self.state.q[k])
+                self.humidity_grid(&self.state, k)
             } else {
                 vec![0.0; nlon * sht.nlat()]
             },
-            cloud_water: match self.state.cloud.first() {
-                Some(c) => sht.synthesis(&c[k]),
-                None => vec![0.0; nlon * sht.nlat()],
+            cloud_water: if self.species() > 0 {
+                self.condensate_grid(&self.state, 0, k)
+            } else {
+                vec![0.0; nlon * sht.nlat()]
             },
-            cloud_ice: match self.state.cloud.get(1) {
-                Some(c) => sht.synthesis(&c[k]),
-                None => vec![0.0; nlon * sht.nlat()],
+            cloud_ice: if self.species() > 1 {
+                self.condensate_grid(&self.state, 1, k)
+            } else {
+                vec![0.0; nlon * sht.nlat()]
             },
         }
     }
