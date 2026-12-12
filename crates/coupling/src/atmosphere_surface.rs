@@ -235,6 +235,29 @@ impl PlanetSurface {
         Ok(())
     }
 
+    /// Heat held by each tile, J m⁻²: soil (or conduction column) and
+    /// snow on land; slab, ice and snow at sea.
+    pub fn heat(&self) -> Vec<f64> {
+        self.tiles
+            .iter()
+            .map(|t| match t {
+                SurfaceTile::Land { column, .. } => column.heat_content() + column.snow.enthalpy(),
+                SurfaceTile::Ocean { slab, .. } => slab.enthalpy(),
+            })
+            .collect()
+    }
+
+    /// Enthalpy fresh water has carried into each tile so far, J m⁻².
+    pub fn water_enthalpy(&self) -> Vec<f64> {
+        self.tiles
+            .iter()
+            .map(|t| match t {
+                SurfaceTile::Land { column, .. } => column.water_enthalpy(),
+                SurfaceTile::Ocean { slab, .. } => slab.water_enthalpy(),
+            })
+            .collect()
+    }
+
     /// Water held by each tile (land: snow and the running total handed
     /// to the ground), kg m⁻².
     pub fn water(&self) -> Vec<f64> {

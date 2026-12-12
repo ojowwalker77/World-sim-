@@ -170,5 +170,23 @@ fn a_day_of_earth_climate_conserves_water() {
         heat_residual / gross_heat
     );
     assert!((heat_residual / gross_heat).abs() < 1e-9);
+    let e = climate.energy_budget();
+    let w = |x: f64| x / (4.0 * PI * climate.atmosphere.planet().radius.powi(2) * 86_400.0);
+    eprintln!(
+        "energy, day-mean global W/m²: top {:.4}, ΔE_a {:.4}, ΔH_s {:.4}, R_s {:.4}, T {:.4}, ΔL {:.4}, ΔC {:.4}, ΔD {:.4}, S {:.4}, ΔW_h {:.4}",
+        w(e.top), w(e.atmosphere), w(e.surface), w(e.surface_radiation), w(e.turbulent),
+        w(e.latent), w(e.correction), w(e.truncation), w(e.storage), w(e.water_enthalpy)
+    );
+    eprintln!(
+        "residuals W/m²: atmosphere {:.4}, surface {:.3e} ({:.2e} of stored), exchange {:.4}, planet {:.4}",
+        w(e.atmosphere_residual()),
+        w(e.surface_residual()),
+        e.surface_residual() / gross_heat,
+        w(e.exchange()),
+        w(e.planet_residual())
+    );
+    assert!(w(e.atmosphere_residual()).abs() < 1.0);
+    assert!((e.surface_residual() / gross_heat).abs() < 1e-9);
+    assert!(w(e.exchange()).abs() < 5.0);
     assert!(t_min > 180.0 && t_max < 340.0);
 }
