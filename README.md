@@ -311,3 +311,16 @@ fluxes, and the surface answers with its implicit energy balance and the
 corrections that make the exchange exact. Gate: in a coupled aquaplanet
 the water the ocean loses equals the water the atmosphere gains to
 3e-10; air viscosity from kinetic theory within 1.1 % of CoolProp.
+
+**M7g Snow** (`worldsim-coupling::snow`)
+
+A layered snowpack on land, solved with the soil underneath: new snow whose
+density depends on air temperature and wind (Crocus), conduction through
+snow from Sturm et al. (1997), melt and refreezing from the IAPWS water–ice
+equilibrium, liquid water held in the pores and draining as runoff,
+settling under its own weight (Crocus viscosity, integrated exactly),
+sunlight absorbed with depth in three bands, and wet-snow grain growth
+(Brun 1989) that darkens it. Gates: settling within 1e-6 of an independent
+integration, steady conduction, refreezing and melt rates exact to 1e-6 K
+and 1e-9, and a full snow season on soil closing energy to 3e-11 W m⁻² and
+water exactly. Model card `docs/models/snow.md`.

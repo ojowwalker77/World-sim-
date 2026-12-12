@@ -27,6 +27,8 @@ fn clamp_surface(t_skin: f64, t_air: f64) -> SurfaceForcing {
         devaporation_dqs: 0.0,
         rain: 0.0,
         snow: 0.0,
+        air_temperature: t_air,
+        wind_speed: 0.0,
     }
 }
 
@@ -93,6 +95,8 @@ fn season(day: f64, t_skin: f64, q_s: f64, dqs: f64) -> SurfaceForcing {
         devaporation_dqs: rho_cu,
         rain: 1e-5,
         snow: 5e-6,
+        air_temperature: t_air,
+        wind_speed: 5.0,
     }
 }
 

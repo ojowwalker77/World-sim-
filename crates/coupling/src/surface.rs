@@ -48,6 +48,7 @@ use worldsim_units::si::{
 };
 
 use crate::conduction::{ConductionLine, ConductionMaterial, StepBoundary};
+use crate::snow::{AirState, SnowPack, Substrate};
 
 /// What the atmosphere gives one surface column for one step. Fluxes are
 /// positive upward (from the surface into the air), radiation positive
@@ -74,6 +75,11 @@ pub struct SurfaceForcing {
     pub rain: f64,
     /// Snow reaching the surface, kg m⁻² s⁻¹.
     pub snow: f64,
+    /// Air temperature at the lowest atmosphere level, K (sets the
+    /// density of new snow).
+    pub air_temperature: f64,
+    /// Wind speed at the lowest atmosphere level, m/s.
+    pub wind_speed: f64,
 }
 
 /// What a surface column shows the atmosphere before its step.
@@ -287,6 +293,12 @@ pub struct LandColumn {
     pub wetness: f64,
     /// Heat flux into the column through its bottom, W m⁻² (geothermal).
     pub bottom_flux: f64,
+    /// Snow lying on the soil.
+    pub snow: SnowPack,
+    /// Water handed to the ground (rain on bare soil and snowpack runoff,
+    /// less evaporation from bare soil), kg m⁻²: a running total until
+    /// soil water is modelled.
+    ground_water: f64,
 }
 
 impl LandColumn {
@@ -325,7 +337,19 @@ impl LandColumn {
             emissivity,
             wetness,
             bottom_flux: 0.0,
+            snow: SnowPack::new(),
+            ground_water: 0.0,
         }
+    }
+
+    /// Water held by the column, snow and ground together, kg m⁻².
+    pub fn water(&self) -> f64 {
+        self.snow.mass() + self.ground_water
+    }
+
+    /// Water handed to the ground, kg m⁻² (see the field).
+    pub fn ground_water(&self) -> f64 {
+        self.ground_water
     }
 
     /// Cell-centre depths, m.
@@ -350,6 +374,16 @@ impl LandColumn {
 
     /// What the atmosphere needs before its step, under air at `p` Pa.
     pub fn view(&self, p: f64) -> SurfaceView {
+        if let Some(albedo) = self.snow.albedo() {
+            let (q, dq) = self.snow.surface_humidity(p);
+            return SurfaceView {
+                t_skin: self.snow.t_skin(),
+                q_surface: q,
+                dqs_dts: dq,
+                albedo,
+                emissivity: self.snow.emissivity,
+            };
+        }
         let (q, dq) = saturation_humidity(self.t_skin, p);
         SurfaceView {
             t_skin: self.t_skin,
@@ -363,6 +397,9 @@ impl LandColumn {
     /// Advances skin and soil by `dt` s, backward Euler: the skin balance
     /// and the soil are solved together at the end of the step.
     pub fn step(&mut self, dt: f64, f: &SurfaceForcing) -> Result<SurfaceExchange, SurfaceError> {
+        if !self.snow.is_empty() || f.snow > 0.0 {
+            return self.step_snow(dt, f);
+        }
         let sigma = exact::stefan_boltzmann();
         let ts0 = self.t_skin;
         let view = self.view(f.pressure);
@@ -416,6 +453,7 @@ impl LandColumn {
         let dts = ts - ts0;
         let h = f.sensible + f.dsensible_dts * dts;
         let e = f.evaporation + de_dts * dts;
+        self.ground_water += dt * (f.rain - e);
         Ok(SurfaceExchange {
             t_skin: ts,
             sensible: h,
@@ -426,6 +464,81 @@ impl LandColumn {
             snowmelt: 0.0,
             storage,
             correction: [h - f.sensible, e - f.evaporation],
+        })
+    }
+
+    /// A step with snow on the ground (or falling): the snowpack, its skin
+    /// and the soil are solved together. The soil is linear, so the heat it
+    /// takes is affine in its top temperature, G(T) = g₀ + g₁T; the pack
+    /// is solved with that closure, re-linearised about the interface
+    /// temperature until it settles, then the soil is stepped with it.
+    fn step_snow(&mut self, dt: f64, f: &SurfaceForcing) -> Result<SurfaceExchange, SurfaceError> {
+        if self.snow.is_empty() {
+            self.snow.set_t_skin(
+                self.t_skin
+                    .min(freezing_temperature_si(0.0, STANDARD_PRESSURE)?),
+            );
+        }
+        let air = AirState {
+            temperature: f.air_temperature,
+            wind_speed: f.wind_speed,
+        };
+        let bottom = StepBoundary::Flux(self.bottom_flux);
+        let into_soil = |t: f64| {
+            let (_, top, _) = self.line.step(
+                &self.t,
+                dt,
+                1.0,
+                StepBoundary::Temperature { start: t, end: t },
+                bottom,
+            );
+            top.heat / dt
+        };
+        let mut guess = self.t[0];
+        let mut result = None;
+        for _ in 0..6 {
+            let ga = into_soil(guess);
+            let g1 = into_soil(guess + 1.0) - ga;
+            let g0 = ga - g1 * guess;
+            let mut trial = self.snow.clone();
+            let out = trial.step(dt, f, air, Substrate::Affine { g0, g1 })?;
+            let done = (out.interface_temperature - guess).abs() < 1e-9;
+            guess = out.interface_temperature;
+            result = Some((trial, out));
+            if done {
+                break;
+            }
+        }
+        let (pack, out) = result.expect("at least one iteration");
+        let e_snow0 = self.snow.enthalpy();
+        self.snow = pack;
+        let t_i = out.interface_temperature;
+        let (new, top, bot) = self.line.step(
+            &self.t,
+            dt,
+            1.0,
+            StepBoundary::Temperature {
+                start: t_i,
+                end: t_i,
+            },
+            bottom,
+        );
+        self.t = new;
+        self.t_skin = out.t_skin;
+        self.ground_water += out.runoff - out.unmet_evaporation;
+        // Heat taken up below the skin (snow and soil), less what came or
+        // went with mass.
+        let storage = (self.snow.enthalpy() - e_snow0 - out.carried + top.heat + bot.heat) / dt;
+        Ok(SurfaceExchange {
+            t_skin: out.t_skin,
+            sensible: out.sensible,
+            evaporation: out.evaporation,
+            latent: out.latent,
+            longwave_up: out.longwave_up,
+            shortwave_absorbed: out.shortwave_absorbed,
+            snowmelt: 0.0,
+            storage,
+            correction: [out.sensible - f.sensible, out.evaporation - f.evaporation],
         })
     }
 }

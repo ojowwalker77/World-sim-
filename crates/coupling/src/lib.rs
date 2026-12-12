@@ -40,6 +40,10 @@
 //!   enthalpy column that freezes out of the mixed layer, melts at both
 //!   faces and drains back, conserving energy, water and salt exactly.
 //!   Model card: `sea-ice.md`.
+//! - [`snow`]: a layered snowpack (conduction, melt and refreezing,
+//!   liquid water and runoff, settling, penetrating sunlight, wet-snow
+//!   grain growth), solved together with the soil of a land column.
+//!   Model card: `snow.md`.
 //! - [`atmosphere_surface`]: runs land and sea-ice tiles under the global
 //!   atmosphere (`worldsim_fluids::primitive`), exchanging fluxes and
 //!   implicit corrections each step. Model card:
@@ -57,11 +61,13 @@ pub mod atmosphere_surface;
 pub mod budget;
 pub mod conduction;
 pub mod conduction2d;
+mod enthalpy_column;
 pub mod flame;
 pub mod fluid_solid;
 pub mod interface;
 pub mod phase_change;
 pub mod sea_ice;
+pub mod snow;
 pub mod splitting;
 pub mod surface;
 pub mod thermoelastic;
