@@ -12,6 +12,7 @@ members = [
     "crates/solids",
     "crates/coupling",
     "crates/radiation",
+    "crates/render",
 ]
 
 [workspace.package]
@@ -75,4 +76,9 @@ opt-level = 3
 # many columns; optimising this crate in dev/test builds changes no results
 # (no fast-math in Rust).
 [profile.dev.package.worldsim-radiation]
+opt-level = 3
+
+# The renderer's tests trace many rays; optimising it in test builds keeps
+# them short and changes no results.
+[profile.dev.package.worldsim-render]
 opt-level = 3
