@@ -140,6 +140,10 @@ pub struct Settings {
     pub max_h0: f64,
     /// Number of Gauss–Legendre angles per hemisphere.
     pub angles: usize,
+    /// Also compute every scenario with one angle at μ = 1/d (CKDMIP's
+    /// single-angle files use d = 1.66); [`fluxes`] returns those after
+    /// the Gauss–Legendre results.
+    pub also_diffusivity: Option<f64>,
     /// Worker threads (0: all available).
     pub threads: usize,
     /// Concentration scenarios: scale factor per group.
@@ -187,6 +191,7 @@ impl Settings {
             sample: 4.0,
             max_h0: 0.02 * cm,
             angles: 4,
+            also_diffusivity: None,
             threads: 0,
             scenarios: vec![[1.0; GROUPS]],
             line_range: None,
@@ -392,6 +397,7 @@ fn block_optical_depths(
     col: &Column,
     prepared: &[LayerLines],
     s: &Settings,
+    with_continua: bool,
 ) -> Vec<Vec<Vec<f64>>> {
     let nk = col.layers.len();
     let length = (block.n - 1) as f64 * block.step;
@@ -427,7 +433,7 @@ fn block_optical_depths(
             }
             // Continua on the coarsest level no wider than max_h0, divided by
             // R so that the final multiplication by R restores them.
-            if g <= 1 {
+            if with_continua && g <= 1 {
                 let mut kc = 0;
                 while kc + 1 < grid.levels() && grid.spacing(kc + 1) <= s.max_h0 {
                     kc += 1;
@@ -489,18 +495,20 @@ fn block_optical_depths(
 
 fn block_fluxes(block: &Block, col: &Column, tau: &[Vec<Vec<f64>>], s: &Settings) -> BlockResult {
     let nk = col.layers.len();
-    let quad = AngularQuadrature::gauss(s.angles);
-    let (mu, wt) = (quad.mu(), quad.weight());
-    let na = mu.len();
+    let mut quads = vec![AngularQuadrature::gauss(s.angles)];
+    if let Some(d) = s.also_diffusivity {
+        quads.push(AngularQuadrature::diffusivity(d));
+    }
     let ns = s.scenarios.len();
-    let mut up = vec![vec![0.0; nk + 1]; ns];
-    let mut dn = vec![vec![0.0; nk + 1]; ns];
+    let mut up = vec![vec![0.0; nk + 1]; ns * quads.len()];
+    let mut dn = vec![vec![0.0; nk + 1]; ns * quads.len()];
     let mut b = vec![0.0; nk + 1];
     // Per layer and angle: exit-source weight, entry-source weight,
     // transmittance (linear-in-τ source between the half levels; the
     // same as `fluxes_no_scattering` with the layer value at the mean).
-    let mut w = vec![(0.0, 0.0, 0.0); nk * na];
+    let mut w = Vec::new();
     let mut rad = vec![0.0; nk + 1];
+    let mut t = vec![0.0; nk];
     for j in 0..block.n {
         let nu = block.start + (j as f64 + 0.5) * block.step;
         for (bk, &th) in b.iter_mut().zip(&col.t_half) {
@@ -508,35 +516,42 @@ fn block_fluxes(block: &Block, col: &Column, tau: &[Vec<Vec<f64>>], s: &Settings
         }
         let b_surf = radiance_wavenumber(nu, col.t_surface) * block.step;
         for (sc, scale) in s.scenarios.iter().enumerate() {
-            for k in 0..nk {
-                let t: f64 = (0..GROUPS).map(|g| scale[g] * tau[g][k][j]).sum();
+            for (k, tk) in t.iter_mut().enumerate() {
+                *tk = (0..GROUPS).map(|g| scale[g] * tau[g][k][j]).sum();
+            }
+            for (q, quad) in quads.iter().enumerate() {
+                let (mu, wt) = (quad.mu(), quad.weight());
+                let na = mu.len();
+                w.clear();
+                for &tk in &t {
+                    for &m in mu {
+                        w.push(linear_source_weights(tk / m));
+                    }
+                }
+                let (up, dn) = (&mut up[q * ns + sc], &mut dn[q * ns + sc]);
+                let mut dn_surface = 0.0;
                 for a in 0..na {
-                    w[k * na + a] = linear_source_weights(t / mu[a]);
+                    let mut i = 0.0;
+                    for k in 0..nk {
+                        let (w_out, w_in, e) = w[k * na + a];
+                        i = i * e + b[k + 1] * w_out + b[k] * w_in;
+                        dn[k + 1] += wt[a] * i;
+                    }
+                    dn_surface += wt[a] * i;
                 }
-            }
-            let (up, dn) = (&mut up[sc], &mut dn[sc]);
-            let mut dn_surface = 0.0;
-            for a in 0..na {
-                let mut i = 0.0;
-                for k in 0..nk {
-                    let (w_out, w_in, e) = w[k * na + a];
-                    i = i * e + b[k + 1] * w_out + b[k] * w_in;
-                    dn[k + 1] += wt[a] * i;
-                }
-                dn_surface += wt[a] * i;
-            }
-            let i_surface = col.emissivity * b_surf
-                + (1.0 - col.emissivity) * dn_surface / std::f64::consts::PI;
-            for a in 0..na {
-                let mut i = i_surface;
-                rad[nk] = i;
-                for k in (0..nk).rev() {
-                    let (w_out, w_in, e) = w[k * na + a];
-                    i = i * e + b[k] * w_out + b[k + 1] * w_in;
-                    rad[k] = i;
-                }
-                for k in 0..=nk {
-                    up[k] += wt[a] * rad[k];
+                let i_surface = col.emissivity * b_surf
+                    + (1.0 - col.emissivity) * dn_surface / std::f64::consts::PI;
+                for a in 0..na {
+                    let mut i = i_surface;
+                    rad[nk] = i;
+                    for k in (0..nk).rev() {
+                        let (w_out, w_in, e) = w[k * na + a];
+                        i = i * e + b[k] * w_out + b[k + 1] * w_in;
+                        rad[k] = i;
+                    }
+                    for k in 0..=nk {
+                        up[k] += wt[a] * rad[k];
+                    }
                 }
             }
         }
@@ -544,13 +559,14 @@ fn block_fluxes(block: &Block, col: &Column, tau: &[Vec<Vec<f64>>], s: &Settings
     BlockResult { up, dn }
 }
 
-/// Longwave fluxes of `col` for every scenario of `s`, from `lines` (any
-/// gases of [`GASES`], any order; others are ignored).
-pub fn fluxes(lines: &[Line], col: &Column, s: &Settings) -> (Vec<Fluxes>, SelectionStats) {
-    let nk = col.layers.len();
-    assert_eq!(col.t_half.len(), nk + 1);
-    let lo = s.ranges[0].start;
-    let hi = s.ranges[s.ranges.len() - 1].end;
+fn prepare_column(
+    lines: &[Line],
+    col: &Column,
+    s: &Settings,
+    lo: f64,
+    hi: f64,
+    stats: &mut SelectionStats,
+) -> Vec<LayerLines> {
     let cut = LineShape::lblrtm(molecule::H2O).cutoff;
     let (l_lo, l_hi) = s.line_range.unwrap_or((lo - 2.0 * cut, hi + 2.0 * cut));
     let mut by_gas: [Vec<&Line>; 7] = Default::default();
@@ -562,12 +578,53 @@ pub fn fluxes(lines: &[Line], col: &Column, s: &Settings) -> (Vec<Fluxes>, Selec
         }
     }
     let total: f64 = col.layers.iter().map(|l| l.total).sum();
-    let mut stats = SelectionStats::default();
-    let prepared: Vec<LayerLines> = col
-        .layers
+    col.layers
         .iter()
-        .map(|layer| prepare_layer(&by_gas, layer, s.budget * layer.total / total, &mut stats))
-        .collect();
+        .map(|layer| prepare_layer(&by_gas, layer, s.budget * layer.total / total, stats))
+        .collect()
+}
+
+/// Layer optical depths `tau[k][j]` (all gases summed) at the centres of
+/// the `n` output points `start + (j + ½)·step`, with or without the
+/// continua. Same lines, line shape, selection and numerics as
+/// [`fluxes`]; for cross-checks against other line-by-line codes.
+pub fn optical_depths(
+    lines: &[Line],
+    col: &Column,
+    s: &Settings,
+    start: f64,
+    step: f64,
+    n: usize,
+    with_continua: bool,
+) -> Vec<Vec<f64>> {
+    let hi = start + n as f64 * step;
+    let mut stats = SelectionStats::default();
+    let prepared = prepare_column(lines, col, s, start, hi, &mut stats);
+    let block = Block {
+        start,
+        step,
+        n,
+        band: 0,
+    };
+    let tau = block_optical_depths(&block, col, &prepared, s, with_continua);
+    (0..col.layers.len())
+        .map(|k| {
+            (0..n)
+                .map(|j| (0..GROUPS).map(|g| tau[g][k][j]).sum())
+                .collect()
+        })
+        .collect()
+}
+
+/// Longwave fluxes of `col` for every scenario of `s`, from `lines` (any
+/// gases of [`GASES`], any order; others are ignored).
+pub fn fluxes(lines: &[Line], col: &Column, s: &Settings) -> (Vec<Fluxes>, SelectionStats) {
+    let nk = col.layers.len();
+    assert_eq!(col.t_half.len(), nk + 1);
+    let lo = s.ranges[0].start;
+    let hi = s.ranges[s.ranges.len() - 1].end;
+    let mut stats = SelectionStats::default();
+    let prepared = prepare_column(lines, col, s, lo, hi, &mut stats);
     let blocks = blocks(s);
     let threads = if s.threads == 0 {
         std::thread::available_parallelism().map_or(1, |n| n.get())
@@ -586,7 +643,7 @@ pub fn fluxes(lines: &[Line], col: &Column, s: &Settings) -> (Vec<Fluxes>, Selec
                     break;
                 }
                 let t0 = std::time::Instant::now();
-                let tau = block_optical_depths(&blocks[i], col, &prepared, s);
+                let tau = block_optical_depths(&blocks[i], col, &prepared, s, true);
                 let t1 = std::time::Instant::now();
                 let r = block_fluxes(&blocks[i], col, &tau, s);
                 let t2 = std::time::Instant::now();
@@ -607,7 +664,8 @@ pub fn fluxes(lines: &[Line], col: &Column, s: &Settings) -> (Vec<Fluxes>, Selec
     let nb = s.band_edges.len() - 1;
     let mut block_edges: Vec<f64> = blocks.iter().map(|b| b.start).collect();
     block_edges.push(hi);
-    let out = (0..s.scenarios.len())
+    let n_out = s.scenarios.len() * if s.also_diffusivity.is_some() { 2 } else { 1 };
+    let out = (0..n_out)
         .map(|sc| {
             let mut up = vec![vec![0.0; nk + 1]; nb];
             let mut dn = vec![vec![0.0; nk + 1]; nb];
@@ -668,9 +726,17 @@ mod tests {
         }
         let mut s = Settings::ckdmip();
         s.scenarios = vec![[1.0; GROUPS], [1.0, 3.0, 1.0, 1.0]];
+        s.also_diffusivity = Some(1.66);
         let r = block_fluxes(&block, &col, &tau, &s);
-        let quad = AngularQuadrature::gauss(s.angles);
-        for (sc, scale) in s.scenarios.iter().enumerate() {
+        let ns = s.scenarios.len();
+        assert_eq!(r.up.len(), 2 * ns);
+        for i in 0..2 * ns {
+            let (sc, quad) = if i < ns {
+                (i, AngularQuadrature::gauss(s.angles))
+            } else {
+                (i - ns, AngularQuadrature::diffusivity(1.66))
+            };
+            let scale = &s.scenarios[sc];
             let mut up = vec![0.0; 4];
             let mut dn = vec![0.0; 4];
             let mut scratch = vec![0.0; 4];
@@ -699,8 +765,8 @@ mod tests {
                 );
             }
             for k in 0..4 {
-                assert!((r.up[sc][k] - up[k]).abs() < 1e-12 * up[k], "{k}");
-                assert!((r.dn[sc][k] - dn[k]).abs() < 1e-12 * up[0] + 0.0, "{k}");
+                assert!((r.up[i][k] - up[k]).abs() < 1e-12 * up[k], "{i} {k}");
+                assert!((r.dn[i][k] - dn[k]).abs() < 1e-12 * up[0], "{i} {k}");
             }
         }
     }

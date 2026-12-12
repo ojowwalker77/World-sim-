@@ -84,6 +84,15 @@ impl AngularQuadrature {
         Self { mu, weight }
     }
 
+    /// One angle at μ = 1/`d` (diffusivity factor `d`, e.g. 1.66), with
+    /// weight π so that F = π I.
+    pub fn diffusivity(d: f64) -> Self {
+        Self {
+            mu: vec![1.0 / d],
+            weight: vec![PI],
+        }
+    }
+
     /// Number of angles.
     pub fn len(&self) -> usize {
         self.mu.len()

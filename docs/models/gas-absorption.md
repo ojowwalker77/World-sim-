@@ -130,6 +130,21 @@ partition of the spectrum, in λ or ν, sums exactly to the total.
   doi:10.1016/j.jqsrt.2026.109807, fetched by
   `tools/radiation/fetch_hitran.py`; hashes in
   `crates/radiation/data/hitran/MANIFEST.txt`.
+- Column benchmark: CKDMIP, Hogan & Matricardi, Geosci. Model Dev. 13,
+  6501 (2020), doi:10.5194/gmd-13-6501-2020; Evaluation-1 profiles and
+  LBLRTM fluxes from aux.ecmwf.int/ecpds/home/ckdmip (vendored by
+  `tools/radiation/gen_ckdmip.py` with SHA-256 of every file). The
+  4-angle flux files were written by CKDMIP software 0.8 (their
+  `history`), whose n-stream solver had an upwelling bug fixed in 1.1
+  (CHANGELOG of github.com/rjhogan/ckdmip, commit b33c96b, read
+  2026-12-12; flux code `src/longwave_fluxes.F90`).
+- Independent line-by-line check: AER LBLRTM v12.17 (github.com/AER-RC/LBLRTM,
+  commit a85ac73) and LNFL v3.2 (AER-RC/LNFL, commit e79c278), Clough et
+  al., JQSRT 91, 233 (2005), built from source and run by
+  `tools/radiation/gen_lblrtm_layer_reference.py`.
+- Window continuum change since MT_CKD 3.2: Mlawer et al., "A more
+  transparent infrared window", J. Geophys. Res. Atmos. 129, e2024JD041366
+  (2024), doi:10.1029/2024JD041366.
 - Constants: CODATA 2022 via `worldsim-constants`.
 
 ## Parameters

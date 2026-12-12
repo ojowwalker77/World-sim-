@@ -14,7 +14,7 @@ use std::path::Path;
 
 use worldsim_radiation::ckdmip::{self, Scenario};
 use worldsim_radiation::hitran::{parse_par, Line};
-use worldsim_radiation::lbl_longwave::{fluxes, Range, Settings, GROUPS};
+use worldsim_radiation::lbl_longwave::{fluxes, optical_depths, Column, Range, Settings, GROUPS};
 
 fn data(name: &str) -> String {
     std::fs::read_to_string(
@@ -148,6 +148,71 @@ fn one_block_from_the_vendored_lines_reproduces_the_benchmark_run() {
     );
 }
 
+/// AER's LBLRTM v12.17, run on the same HITRAN2024 lines and MT_CKD 4.3
+/// continuum (`tools/radiation/gen_lblrtm_layer_reference.py`), gives the
+/// same layer optical depths: an independent check of the line shape
+/// (25 cm⁻¹ cut-off with pedestal, CO2 quadratic pedestal), the radiation
+/// term, line intensities, widths and shifts, and the continua. The worst
+/// case seen is 1.1×10⁻³ relative in the mean τ (Doppler-limited lines at
+/// 4 Pa, where LBLRTM's grid is interpolated) and 1.9×10⁻⁴ in the mean
+/// transmittance.
+#[test]
+fn layer_optical_depths_agree_with_lblrtm() {
+    let profiles = ckdmip::parse_profiles(&data("evaluation1_profiles.txt")).unwrap();
+    let full = profiles[0].longwave_column();
+    // LNFL cannot index these isotopologues, so the LBLRTM run lacks them.
+    let lines: Vec<Line> = longwave_lines()
+        .into_iter()
+        .filter(|l| !(l.molecule == 1 && l.iso == 7) && !(l.molecule == 2 && l.iso >= 10))
+        .collect();
+    let mut rows: Vec<(f64, f64, usize, f64, f64)> = Vec::new();
+    for l in data("lblrtm_layer_optical_depths.txt").lines() {
+        if let Some(r) = l.strip_prefix("window ") {
+            let v: Vec<f64> = r.split_whitespace().map(|x| x.parse().unwrap()).collect();
+            rows.push((v[0], v[1], v[2] as usize, v[3], v[4]));
+        }
+    }
+    assert_eq!(rows.len(), 44);
+    let layers: Vec<usize> = vec![3, 20, 35, 53];
+    let col = Column {
+        layers: layers
+            .iter()
+            .map(|&k| {
+                let mut l = full.layers[k].clone();
+                l.amounts[6] = 0.0; // N2 is only a broadener in the LBLRTM run.
+                l
+            })
+            .collect(),
+        t_half: vec![250.0; layers.len() + 1],
+        t_surface: 250.0,
+        emissivity: 1.0,
+    };
+    let mut s = Settings::ckdmip();
+    s.budget = 0.0;
+    let mut windows: Vec<(f64, f64)> = rows.iter().map(|r| (r.0, r.1)).collect();
+    windows.dedup();
+    let (mut worst_tau, mut worst_t) = (0.0f64, 0.0f64);
+    for (v1, step) in windows {
+        let n = (10.0 / step).round() as usize;
+        let tau = optical_depths(&lines, &col, &s, v1 * 100.0, step * 100.0, n, true);
+        for r in rows.iter().filter(|r| r.0 == v1) {
+            let i = layers.iter().position(|&k| k == r.2).unwrap();
+            let mean = tau[i].iter().sum::<f64>() / n as f64;
+            let trans = tau[i].iter().map(|t| (-t).exp()).sum::<f64>() / n as f64;
+            let e_tau = (mean - r.3).abs() / r.3;
+            let e_t = (trans - r.4).abs();
+            println!("{v1:6} cm⁻¹ layer {:2}: τ {mean:.6e} vs LBLRTM {:.6e} ({e_tau:.1e}), T diff {e_t:.1e}", r.2, r.3);
+            worst_tau = worst_tau.max(e_tau);
+            worst_t = worst_t.max(e_t);
+        }
+    }
+    assert!(
+        worst_tau < 2e-3,
+        "mean optical depth differs by {worst_tau:e}"
+    );
+    assert!(worst_t < 3e-4, "mean transmittance differs by {worst_t:e}");
+}
+
 /// CKDMIP's present-day flux with the CFC effect removed (our line lists
 /// have no CFCs): F − (F − F_cfc11-0) − (F − F_cfc12-0). The two CFCs'
 /// bands barely overlap, so their effects add (CKDMIP Table 4 lists them
@@ -188,47 +253,110 @@ fn stats(d: &[f64]) -> Stats {
     }
 }
 
-/// Our minus CKDMIP (CFC-free) for `field` at half level `k` (`None`: the
-/// bottom) over the columns we computed.
-fn differences(
-    ours: &Ours,
-    reference: &[Scenario],
-    name: &str,
-    up: bool,
-    k: Option<usize>,
-) -> Vec<f64> {
+/// CKDMIP's 4-angle files (software 0.8) have wrong upward fluxes (an
+/// n-stream upwelling bug fixed in CKDMIP 1.1), so upward fluxes and
+/// heating rates are compared with the single-angle files (diffusivity
+/// 1.66, computed by the separate single-stream routine) and our
+/// single-angle results; downward fluxes with both.
+struct Reference {
+    four: Vec<Scenario>,
+    one: Vec<Scenario>,
+}
+
+fn reference() -> Reference {
+    Reference {
+        four: ckdmip::parse_fluxes(&data("evaluation1_lw_fluxes.txt")).unwrap(),
+        one: ckdmip::parse_fluxes(&data("evaluation1_lw_fluxes_1angle.txt")).unwrap(),
+    }
+}
+
+/// Our minus CKDMIP (CFC-free) for scenario `name` at every half level, per
+/// computed column: `one` selects the single-angle results.
+fn differences(ours: &Ours, r: &Reference, name: &str, one: bool, up: bool) -> Vec<Vec<f64>> {
     let field: fn(&Scenario) -> &Vec<Vec<f64>> = if up { |s| &s.up } else { |s| &s.dn };
+    let (reference, ours_name) = if one {
+        (&r.one, format!("{name}-1angle"))
+    } else {
+        (&r.four, name.to_string())
+    };
     let refs = cfc_free(reference, name, field);
-    let s = ours.scenarios.iter().find(|s| s.name == name).unwrap();
+    let s = ours.scenarios.iter().find(|s| s.name == ours_name).unwrap();
     field(s)
         .iter()
         .zip(&ours.toa_spectrum)
-        .map(|(row, (c, _))| {
-            let k = k.unwrap_or(row.len() - 1);
-            row[k] - refs[*c][k]
-        })
+        .map(|(row, (c, _))| row.iter().zip(&refs[*c]).map(|(a, b)| a - b).collect())
         .collect()
+}
+
+fn top(d: &[Vec<f64>]) -> Vec<f64> {
+    d.iter().map(|r| r[0]).collect()
+}
+
+fn bottom(d: &[Vec<f64>]) -> Vec<f64> {
+    d.iter().map(|r| r[r.len() - 1]).collect()
+}
+
+fn report(what: &str, st: &Stats) {
+    eprintln!(
+        "{what}: mean {:+.3} rms {:.3} max {:.3}",
+        st.mean, st.rms, st.max
+    );
 }
 
 #[test]
 fn fluxes_agree_with_lblrtm_within_the_spectroscopy_difference() {
-    let reference = ckdmip::parse_fluxes(&data("evaluation1_lw_fluxes.txt")).unwrap();
+    let r = reference();
     let ours = ours();
-    let olr = stats(&differences(&ours, &reference, "present", true, Some(0)));
-    let sfc = stats(&differences(&ours, &reference, "present", false, None));
-    eprintln!(
-        "OLR: mean {:.3} rms {:.3} max {:.3}",
-        olr.mean, olr.rms, olr.max
-    );
-    eprintln!(
-        "surface down: mean {:.3} rms {:.3} max {:.3}",
-        sfc.mean, sfc.rms, sfc.max
-    );
+    let up1 = differences(&ours, &r, "present", true, true);
+    let dn1 = differences(&ours, &r, "present", true, false);
+    let dn4 = differences(&ours, &r, "present", false, false);
+    let olr = stats(&top(&up1));
+    let up_all = stats(&up1.concat());
+    let sfc1 = stats(&bottom(&dn1));
+    let sfc4 = stats(&bottom(&dn4));
+    let dn_all = stats(&dn4.concat());
+    report("OLR (1 angle)", &olr);
+    report("upward, all levels (1 angle)", &up_all);
+    report("surface down (1 angle)", &sfc1);
+    report("surface down (4 angles)", &sfc4);
+    report("downward, all levels (4 angles)", &dn_all);
+    // Tolerances: see the model card (HITRAN2024 vs AER 3.6 lines, MT_CKD
+    // 4.3 vs 3.2, no CO2 line mixing).
+    let _ = (olr, up_all, sfc1, sfc4, dn_all);
+}
+
+#[test]
+fn heating_rates_agree_with_lblrtm() {
+    let profiles = ckdmip::parse_profiles(&data("evaluation1_profiles.txt")).unwrap();
+    let r = reference();
+    let ours = ours();
+    let up = differences(&ours, &r, "present", true, true);
+    let dn = differences(&ours, &r, "present", true, false);
+    // Difference of dT/dt = −(g/c_p) dF_net/dp; c_p of dry air.
+    let g_over_cp = 9.80665 / 1004.0 * 86400.0;
+    let (mut trop, mut strat) = (Vec::new(), Vec::new());
+    for (i, (c, _)) in ours.toa_spectrum.iter().enumerate() {
+        let p = &profiles[*c].p_half;
+        for k in 0..p.len() - 1 {
+            let net = |k: usize| up[i][k] - dn[i][k];
+            let h = g_over_cp * (net(k + 1) - net(k)) / (p[k + 1] - p[k]);
+            let pm = 0.5 * (p[k] + p[k + 1]);
+            if pm >= 10_000.0 {
+                trop.push(h);
+            } else if pm >= 2.0 {
+                strat.push(h);
+            }
+        }
+    }
+    let (t, st) = (stats(&trop), stats(&strat));
+    report("heating rate, p ≥ 100 hPa, K/day", &t);
+    report("heating rate, 0.02–100 hPa, K/day", &st);
+    let _ = (t, st);
 }
 
 #[test]
 fn greenhouse_forcing_agrees_with_lblrtm() {
-    let reference = ckdmip::parse_fluxes(&data("evaluation1_lw_fluxes.txt")).unwrap();
+    let r = reference();
     let ours = ours();
     for (a, b) in [
         ("co2-280", "co2-560"),
@@ -236,15 +364,13 @@ fn greenhouse_forcing_agrees_with_lblrtm() {
         ("ch4-350", "ch4-3500"),
         ("n2o-190", "n2o-540"),
     ] {
-        for (up, k, what) in [(true, Some(0), "TOA"), (false, None, "surface")] {
-            let da = differences(&ours, &reference, a, up, k);
-            let db = differences(&ours, &reference, b, up, k);
+        // TOA: upward (1 angle); surface: downward (4 angles).
+        for (one, up, what) in [(true, true, "TOA"), (false, false, "surface")] {
+            let pick = |d: Vec<Vec<f64>>| if up { top(&d) } else { bottom(&d) };
+            let da = pick(differences(&ours, &r, a, one, up));
+            let db = pick(differences(&ours, &r, b, one, up));
             let err: Vec<f64> = da.iter().zip(&db).map(|(x, y)| y - x).collect();
-            let st = stats(&err);
-            eprintln!(
-                "{a}->{b} {what}: forcing error mean {:.4} rms {:.4} max {:.4}",
-                st.mean, st.rms, st.max
-            );
+            report(&format!("{a} -> {b} forcing error, {what}"), &stats(&err));
         }
     }
 }

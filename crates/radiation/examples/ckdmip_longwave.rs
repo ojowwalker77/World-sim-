@@ -12,7 +12,8 @@
 //! budget (cm⁻¹) of `Settings::ckdmip` for convergence checks.
 //! The output has the layout of `data/ckdmip/evaluation1_lw_fluxes.txt`
 //! for the scenarios the vendored lines can represent (no CFCs), plus
-//! the top-of-atmosphere spectrum per 5 cm⁻¹ block of the present day.
+//! the top-of-atmosphere spectrum per 5 cm⁻¹ block of the present day, and
+//! every scenario again with one angle at diffusivity 1.66 (`-1angle`).
 
 use std::fmt::Write as _;
 use std::time::Instant;
@@ -81,6 +82,8 @@ fn main() {
     scen.push(("n2o-0".into(), [1.0, 1.0, 0.0, 1.0, 1.0]));
     let mut settings = Settings::ckdmip();
     settings.angles = angles;
+    // CKDMIP also publishes single-angle (diffusivity 1.66) fluxes.
+    settings.also_diffusivity = Some(1.66);
     if let Some(v) = sample {
         settings.sample = v;
     }
@@ -125,7 +128,7 @@ fn main() {
         "# worldsim-radiation line-by-line longwave fluxes of the CKDMIP Evaluation-1 profiles"
     )
     .unwrap();
-    writeln!(out, "# (examples/ckdmip_longwave.rs, {angles} Gauss-Legendre angles; HITRAN2024 lines, MT_CKD 4.3).").unwrap();
+    writeln!(out, "# (examples/ckdmip_longwave.rs, {angles} Gauss-Legendre angles, and one angle at diffusivity 1.66 for the\n# '-1angle' scenarios; HITRAN2024 lines, MT_CKD 4.3).").unwrap();
     writeln!(
         out,
         "# Same layout as evaluation1_lw_fluxes.txt; 'toa_spectrum c ...' is the present-day"
@@ -136,7 +139,14 @@ fn main() {
         "# upward flux at the top per 5 cm-1 block from 0 to 3260 cm-1, W m-2."
     )
     .unwrap();
-    for (si, (name, scale)) in scen.iter().enumerate() {
+    let ns = scen.len();
+    for si in 0..2 * ns {
+        let (name, scale) = &scen[si % ns];
+        let name = if si < ns {
+            name.clone()
+        } else {
+            format!("{name}-1angle")
+        };
         writeln!(out, "scenario {name}").unwrap();
         writeln!(out, "scale {}", scale.map(|v| format!("{v:.9}")).join(" ")).unwrap();
         for (c, f) in &results {
