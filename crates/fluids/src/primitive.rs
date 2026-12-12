@@ -397,7 +397,12 @@ struct State {
 impl State {
     fn axpy(&self, k: &State, s: f64) -> State {
         let f = |a: &[C64], b: &[C64]| a.iter().zip(b).map(|(x, y)| x + y * s).collect();
-        let g = |a: &[Vec<C64>], b: &[Vec<C64>]| a.iter().zip(b).map(|(x, y)| f(x, y)).collect();
+        let g = |a: &[Vec<C64>], b: &[Vec<C64>]| -> Vec<Vec<C64>> {
+            if b.is_empty() {
+                return a.to_vec();
+            }
+            a.iter().zip(b).map(|(x, y)| f(x, y)).collect()
+        };
         // Grid fields; an empty tendency adds nothing.
         let r = |a: &[Vec<f64>], b: &[Vec<f64>]| -> Vec<Vec<f64>> {
             if b.is_empty() {
@@ -413,12 +418,15 @@ impl State {
             delta: g(&self.delta, &k.delta),
             temp: g(&self.temp, &k.temp),
             q: g(&self.q, &k.q),
-            cloud: self
-                .cloud
-                .iter()
-                .zip(&k.cloud)
-                .map(|(a, b)| g(a, b))
-                .collect(),
+            cloud: if k.cloud.is_empty() {
+                self.cloud.clone()
+            } else {
+                self.cloud
+                    .iter()
+                    .zip(&k.cloud)
+                    .map(|(a, b)| g(a, b))
+                    .collect()
+            },
             gq: r(&self.gq, &k.gq),
             gcloud: if k.gcloud.is_empty() {
                 self.gcloud.clone()
@@ -491,6 +499,93 @@ pub struct PrimitiveEquations {
     transport: Option<TracerTransport>,
     /// Largest |factor − 1| of the global water fixer so far.
     fixer: f64,
+    /// Semi-implicit time stepping, when on.
+    semi: Option<SemiImplicit>,
+}
+
+/// Linear gravity-wave terms about an isothermal state at rest, for
+/// semi-implicit time stepping (Hoskins & Simmons 1975; Simmons, Hoskins &
+/// Burridge 1978), discretised exactly as the model's own Simmons–Burridge
+/// hydrostatic and energy equations.
+#[derive(Debug, Clone)]
+struct SemiImplicit {
+    /// Reference temperature T_r, K.
+    t_ref: f64,
+    /// Hydrostatic matrix: Φ_k = Σ_j γ_kj T_j (above the surface).
+    gamma: Vec<Vec<f64>>,
+    /// Energy matrix: ∂T_k/∂t = −Σ_j τ_kj D_j.
+    tau: Vec<Vec<f64>>,
+    /// Layer thicknesses Δσ: ∂ln p_s/∂t = −Σ_k Δσ_k D_k.
+    nu: Vec<f64>,
+    /// Total wavenumber n of each spectral index.
+    degree: Vec<usize>,
+    /// Cached (β, inverse of I + β² n(n+1)/a² B for every n).
+    inverse: Option<(f64, Vec<Vec<Vec<f64>>>)>,
+}
+
+/// ARK2 of Giraldo, Kelly & Constantinescu (SIAM J. Sci. Comput. 35,
+/// B1162–B1194 (2013)), as `TSARKIMEX2E` in PETSc: second order, explicit
+/// and L-stable singly diagonally implicit parts with the same weights.
+const ARK2_EXPLICIT: [[f64; 3]; 3] = [
+    [0.0, 0.0, 0.0],
+    [2.0 - std::f64::consts::SQRT_2, 0.0, 0.0],
+    [
+        (3.0 - 2.0 * std::f64::consts::SQRT_2) / 6.0,
+        (3.0 + 2.0 * std::f64::consts::SQRT_2) / 6.0,
+        0.0,
+    ],
+];
+const ARK2_IMPLICIT: [[f64; 3]; 3] = [
+    [0.0, 0.0, 0.0],
+    [
+        1.0 - std::f64::consts::FRAC_1_SQRT_2,
+        1.0 - std::f64::consts::FRAC_1_SQRT_2,
+        0.0,
+    ],
+    [
+        0.5 * std::f64::consts::FRAC_1_SQRT_2,
+        0.5 * std::f64::consts::FRAC_1_SQRT_2,
+        1.0 - std::f64::consts::FRAC_1_SQRT_2,
+    ],
+];
+
+/// Grid winds (U, V) = (u, v) cos φ of every level.
+type LevelWinds = Vec<(Vec<f64>, Vec<f64>)>;
+
+/// One stage of a step: surface exchange, grid winds, weight.
+type Stage = (Option<Vec<SurfaceExchange>>, Option<LevelWinds>, f64);
+
+/// Inverse of a small dense matrix (Gauss–Jordan, partial pivoting).
+fn invert(m: &[Vec<f64>]) -> Vec<Vec<f64>> {
+    let n = m.len();
+    let mut a: Vec<Vec<f64>> = m.to_vec();
+    let mut inv: Vec<Vec<f64>> = (0..n)
+        .map(|i| (0..n).map(|j| if i == j { 1.0 } else { 0.0 }).collect())
+        .collect();
+    for c in 0..n {
+        let p = (c..n)
+            .max_by(|&i, &j| a[i][c].abs().total_cmp(&a[j][c].abs()))
+            .expect("non-empty");
+        a.swap(c, p);
+        inv.swap(c, p);
+        let d = a[c][c];
+        for j in 0..n {
+            a[c][j] /= d;
+            inv[c][j] /= d;
+        }
+        for i in 0..n {
+            if i != c {
+                let f = a[i][c];
+                if f != 0.0 {
+                    for j in 0..n {
+                        a[i][j] -= f * a[c][j];
+                        inv[i][j] -= f * inv[c][j];
+                    }
+                }
+            }
+        }
+    }
+    inv
 }
 
 impl std::fmt::Debug for dyn ColumnForcing {
@@ -559,6 +654,7 @@ impl PrimitiveEquations {
             defect: [0.0; 2],
             transport: None,
             fixer: 0.0,
+            semi: None,
         }
     }
 
@@ -983,11 +1079,7 @@ impl PrimitiveEquations {
         &self,
         s: &State,
         time: f64,
-    ) -> (
-        State,
-        Option<Vec<SurfaceExchange>>,
-        Option<Vec<(Vec<f64>, Vec<f64>)>>,
-    ) {
+    ) -> (State, Option<Vec<SurfaceExchange>>, Option<LevelWinds>) {
         let grid_water = self.transport.is_some();
         let ns = s.cloud.len().max(s.gcloud.len());
         let sht = &self.sht;
@@ -1251,37 +1343,47 @@ impl PrimitiveEquations {
         )
     }
 
-    /// One classical RK4 step.
+    /// One time step: classical RK4, or the semi-implicit IMEX scheme when
+    /// [`PrimitiveEquations::with_semi_implicit`] is on.
     pub fn step(&mut self, dt: Time) {
         let h = dt.value;
         let s0 = self.state.clone();
         let t0 = self.t;
         self.step_dt = h;
-        let (k1, e1, w1) = self.tendency(&s0, t0);
-        let (k2, e2, w2) = self.tendency(&s0.axpy(&k1, 0.5 * h), t0 + 0.5 * h);
-        let (k3, e3, w3) = self.tendency(&s0.axpy(&k2, 0.5 * h), t0 + 0.5 * h);
-        let (k4, e4, w4) = self.tendency(&s0.axpy(&k3, h), t0 + h);
-        self.state = s0
-            .axpy(&k1, h / 6.0)
-            .axpy(&k2, h / 3.0)
-            .axpy(&k3, h / 3.0)
-            .axpy(&k4, h / 6.0);
+        #[allow(clippy::type_complexity)]
+        let stages: Vec<Stage> = if self.semi.is_some() {
+            self.imex_step(&s0, t0, h)
+        } else {
+            let (k1, e1, w1) = self.tendency(&s0, t0);
+            let (k2, e2, w2) = self.tendency(&s0.axpy(&k1, 0.5 * h), t0 + 0.5 * h);
+            let (k3, e3, w3) = self.tendency(&s0.axpy(&k2, 0.5 * h), t0 + 0.5 * h);
+            let (k4, e4, w4) = self.tendency(&s0.axpy(&k3, h), t0 + h);
+            self.state = s0
+                .axpy(&k1, h / 6.0)
+                .axpy(&k2, h / 3.0)
+                .axpy(&k3, h / 3.0)
+                .axpy(&k4, h / 6.0);
+            vec![
+                (e1, w1, 1.0 / 6.0),
+                (e2, w2, 1.0 / 3.0),
+                (e3, w3, 1.0 / 3.0),
+                (e4, w4, 1.0 / 6.0),
+            ]
+        };
         self.t += h;
         if self.transport.is_some() {
-            let stages = [w1, w2, w3, w4].map(|w| w.expect("grid winds"));
-            self.transport_water(h, &s0, &stages);
+            let winds: Vec<(LevelWinds, f64)> = stages
+                .iter()
+                .map(|(_, w, b)| (w.clone().expect("grid winds"), *b))
+                .collect();
+            self.transport_water(h, &s0, &winds);
         }
-        // Step-mean exchange with the RK4 weights: exactly what the
+        // Step-mean exchange with the stage weights: exactly what the
         // atmosphere received.
         for x in self.exchange.iter_mut() {
             *x = SurfaceExchange::default();
         }
-        for (e, w) in [
-            (e1, 1.0 / 6.0),
-            (e2, 1.0 / 3.0),
-            (e3, 1.0 / 3.0),
-            (e4, 1.0 / 6.0),
-        ] {
+        for (e, _, w) in stages {
             if let Some(e) = e {
                 for (x, y) in self.exchange.iter_mut().zip(&e) {
                     x.axpy(y, w);
@@ -1301,19 +1403,19 @@ impl PrimitiveEquations {
     /// Grid-point transport of water over a step from `s0` with the RK4
     /// stage winds: the time-mean winds (RK4 weights) on the C grid drive
     /// the flux-form semi-Lagrangian scheme, then the global water fixer.
-    fn transport_water(&mut self, h: f64, s0: &State, stages: &[Vec<(Vec<f64>, Vec<f64>)>; 4]) {
+    #[allow(clippy::type_complexity)]
+    fn transport_water(&mut self, h: f64, s0: &State, stages: &[(LevelWinds, f64)]) {
         let transport = self.transport.as_ref().expect("grid-point water");
         let (nlat, nlon) = (self.sht.nlat(), self.sht.nlon());
         let size = nlat * nlon;
         let mu = self.sht.sin_latitudes();
         let me = transport.cells().mu_edges();
-        let weights = [1.0 / 6.0, 1.0 / 3.0, 1.0 / 3.0, 1.0 / 6.0];
         let faces: Vec<(Vec<f64>, Vec<f64>)> = (0..self.levels())
             .into_par_iter()
             .map(|k| {
                 let mut um = vec![0.0; size];
                 let mut vm = vec![0.0; size];
-                for (st, w) in stages.iter().zip(weights) {
+                for (st, w) in stages {
                     for n in 0..size {
                         um[n] += w * st[k].0[n];
                         vm[n] += w * st[k].1[n];
@@ -1826,20 +1928,207 @@ impl PrimitiveEquations {
         self.sht.integrate(&p) * self.planet.radius * self.planet.radius / self.planet.g
     }
 
-    /// A stable RK4 step from the fastest wave, the Lamb wave
-    /// c = √(R T/(1 − κ)), plus the largest wind, over the shortest
-    /// resolved length a/√(T(T + 1)).
+    /// A stable step from the fastest signal over the shortest resolved
+    /// length a/√(T(T + 1)): for RK4 the Lamb wave c = √(R T/(1 − κ))
+    /// plus the largest wind; with semi-implicit stepping (gravity waves
+    /// implicit) the largest wind alone.
     pub fn stable_time_step(&self, cfl: f64) -> Time {
         let mut speed: f64 = 0.0;
+        let gravity = self.semi.is_none();
         for k in 0..self.levels() {
             let l = self.level(k);
             for q in 0..l.u.len() {
-                let c = (self.gas.r * l.temperature[q].max(0.0) / (1.0 - self.gas.kappa())).sqrt();
+                let c = if gravity {
+                    (self.gas.r * l.temperature[q].max(0.0) / (1.0 - self.gas.kappa())).sqrt()
+                } else {
+                    0.0
+                };
                 speed = speed.max(l.u[q].hypot(l.v[q]) + c);
             }
         }
         let tt = self.sht.truncation() as f64;
         let kmax = (tt * (tt + 1.0)).sqrt() / self.planet.radius;
         Time::new::<second>(cfl / (speed * kmax + 2.0 * self.planet.omega.abs()))
+    }
+}
+
+impl PrimitiveEquations {
+    /// Semi-implicit time stepping: the linear gravity-wave terms about an
+    /// isothermal atmosphere at rest at `reference_temperature` are treated
+    /// implicitly and everything else explicitly, with the second-order
+    /// IMEX Runge–Kutta scheme ARK2 (Giraldo, Kelly & Constantinescu 2013).
+    /// The step is then limited by the winds, not by the Lamb wave.
+    /// Simmons, Hoskins & Burridge (1978) show the scheme is stable for
+    /// reference temperatures above the atmosphere's (300 K is usual).
+    /// Model card: `docs/models/primitive-equations.md`.
+    pub fn with_semi_implicit(mut self, reference_temperature: ThermodynamicTemperature) -> Self {
+        let tr = reference_temperature.value;
+        let nk = self.levels();
+        let r = self.gas.r;
+        let kappa = self.gas.kappa();
+        let mut gamma = vec![vec![0.0; nk]; nk];
+        let mut tau = vec![vec![0.0; nk]; nk];
+        for k in 0..nk {
+            gamma[k][k] = r * self.alpha[k];
+            for j in k + 1..nk {
+                gamma[k][j] = r * self.logr[j];
+            }
+            tau[k][k] = kappa * tr * self.alpha[k];
+            if k > 0 {
+                for j in 0..k {
+                    tau[k][j] = kappa * tr * self.logr[k] * self.dsig[j] / self.dsig[k];
+                }
+            }
+        }
+        let t = self.sht.truncation();
+        let mut degree = vec![0; self.sht.len()];
+        for m in 0..=t {
+            for n in m..=t {
+                degree[self.sht.index(m, n)] = n;
+            }
+        }
+        self.semi = Some(SemiImplicit {
+            t_ref: tr,
+            gamma,
+            tau,
+            nu: self.dsig.clone(),
+            degree,
+            inverse: None,
+        });
+        self
+    }
+
+    /// The linear terms L(s) (only D, T and ln p_s are non-zero).
+    fn linear(&self, s: &State) -> State {
+        let si = self.semi.as_ref().expect("semi-implicit");
+        let nk = self.levels();
+        let len = self.sht.len();
+        let a2 = self.planet.radius * self.planet.radius;
+        let zero = vec![C64::new(0.0, 0.0); len];
+        let mut delta = vec![zero.clone(); nk];
+        let mut temp = vec![zero.clone(); nk];
+        let mut lnps = zero.clone();
+        for i in 0..len {
+            let c = (si.degree[i] * (si.degree[i] + 1)) as f64 / a2;
+            for k in 0..nk {
+                let mut phi = self.gas.r * si.t_ref * s.lnps[i];
+                let mut dt = C64::new(0.0, 0.0);
+                for j in 0..nk {
+                    phi += s.temp[j][i] * si.gamma[k][j];
+                    dt -= s.delta[j][i] * si.tau[k][j];
+                }
+                delta[k][i] = phi * c;
+                temp[k][i] = dt;
+                lnps[i] -= s.delta[k][i] * si.nu[k];
+            }
+        }
+        State {
+            zeta: vec![zero; nk],
+            delta,
+            temp,
+            q: Vec::new(),
+            cloud: Vec::new(),
+            gq: Vec::new(),
+            gcloud: Vec::new(),
+            lnps,
+        }
+    }
+
+    /// Solves (I − β L) y = rhs for D, T and ln p_s in place: per spectral
+    /// coefficient, (I + β² c B) D = R_D + β c (γ R_T + R T_r R_P) with
+    /// c = n(n+1)/a², B = γ τ + R T_r 1 νᵀ, then T = R_T − β τ D and
+    /// ln p_s = R_P − β ν·D.
+    fn implicit_solve(&mut self, y: &mut State, beta: f64) {
+        let nk = self.levels();
+        let a2 = self.planet.radius * self.planet.radius;
+        let tmax = self.sht.truncation();
+        let r = self.gas.r;
+        let si = self.semi.as_mut().expect("semi-implicit");
+        if si.inverse.as_ref().map(|(b, _)| *b) != Some(beta) {
+            let mut b = vec![vec![0.0; nk]; nk];
+            for k in 0..nk {
+                for j in 0..nk {
+                    b[k][j] = (0..nk).map(|l| si.gamma[k][l] * si.tau[l][j]).sum::<f64>()
+                        + r * si.t_ref * si.nu[j];
+                }
+            }
+            let inv = (0..=tmax)
+                .map(|n| {
+                    let c = (n * (n + 1)) as f64 / a2;
+                    let m: Vec<Vec<f64>> = (0..nk)
+                        .map(|k| {
+                            (0..nk)
+                                .map(|j| {
+                                    (if k == j { 1.0 } else { 0.0 }) + beta * beta * c * b[k][j]
+                                })
+                                .collect()
+                        })
+                        .collect();
+                    invert(&m)
+                })
+                .collect();
+            si.inverse = Some((beta, inv));
+        }
+        let si = self.semi.as_ref().expect("semi-implicit");
+        let inv = &si.inverse.as_ref().expect("inverse").1;
+        for i in 0..self.sht.len() {
+            let n = si.degree[i];
+            let c = (n * (n + 1)) as f64 / a2;
+            let rhs: Vec<C64> = (0..nk)
+                .map(|k| {
+                    let mut g = r * si.t_ref * y.lnps[i];
+                    for j in 0..nk {
+                        g += y.temp[j][i] * si.gamma[k][j];
+                    }
+                    y.delta[k][i] + g * (beta * c)
+                })
+                .collect();
+            let d: Vec<C64> = (0..nk)
+                .map(|k| (0..nk).map(|j| rhs[j] * inv[n][k][j]).sum())
+                .collect();
+            for k in 0..nk {
+                let mut t = y.temp[k][i];
+                for j in 0..nk {
+                    t -= d[j] * (beta * si.tau[k][j]);
+                }
+                y.temp[k][i] = t;
+                y.lnps[i] -= d[k] * (beta * si.nu[k]);
+                y.delta[k][i] = d[k];
+            }
+        }
+    }
+
+    /// One ARK2 step from `s0`: sets the new state and returns each stage's
+    /// surface exchange, grid winds and weight.
+    #[allow(clippy::type_complexity)]
+    fn imex_step(&mut self, s0: &State, t0: f64, h: f64) -> Vec<Stage> {
+        let (ae, ai) = (ARK2_EXPLICIT, ARK2_IMPLICIT);
+        let b = ai[2];
+        let c = [0.0, ae[1][0], 1.0];
+        let mut full: Vec<State> = Vec::with_capacity(3);
+        let mut lin: Vec<State> = Vec::with_capacity(3);
+        let mut out = Vec::with_capacity(3);
+        for i in 0..3 {
+            let mut y = s0.clone();
+            for j in 0..i {
+                // N_j = F_j − L_j explicitly, L_j implicitly.
+                y = y
+                    .axpy(&full[j], h * ae[i][j])
+                    .axpy(&lin[j], h * (ai[i][j] - ae[i][j]));
+            }
+            if i > 0 {
+                self.implicit_solve(&mut y, h * ai[i][i]);
+            }
+            let (f, e, w) = self.tendency(&y, t0 + c[i] * h);
+            lin.push(self.linear(&y));
+            full.push(f);
+            out.push((e, w, b[i]));
+        }
+        let mut next = s0.clone();
+        for j in 0..3 {
+            next = next.axpy(&full[j], h * b[j]);
+        }
+        self.state = next;
+        out
     }
 }
