@@ -308,6 +308,17 @@ pub struct SurfaceExchange {
     pub toa_lw_down: f64,
     /// Outgoing longwave radiation at the top, W m⁻².
     pub toa_lw_up: f64,
+    /// Energy that phase changes inside the column physics (convection)
+    /// add to the air, W m⁻², measured as the model's total energy
+    /// (Σ c_p,m T Δp/g; see [`PrimitiveEquations::mass_and_energy`]):
+    /// Σ_k (c_p,m Ṫ_k + (c_p,v − c_p) T_k q̇_k) Δp_k/g. The large-scale
+    /// microphysics after the step is not included here; it is in
+    /// [`PrimitiveEquations::latent_energy`].
+    pub latent_heating: f64,
+    /// Energy the flux correction of [`PrimitiveEquations::add_surface_correction`]
+    /// adds to the air, W m⁻²: ΔH + (c_p,v − c_p) T_K ΔE in the lowest
+    /// layer K.
+    pub correction_heating: f64,
 }
 
 impl SurfaceExchange {
@@ -329,6 +340,8 @@ impl SurfaceExchange {
         self.toa_sw_up += w * o.toa_sw_up;
         self.toa_lw_down += w * o.toa_lw_down;
         self.toa_lw_up += w * o.toa_lw_up;
+        self.latent_heating += w * o.latent_heating;
+        self.correction_heating += w * o.correction_heating;
     }
 }
 
@@ -508,6 +521,11 @@ pub struct PrimitiveEquations {
     rain: Vec<f64>,
     /// Change of total energy by condensation so far, J.
     latent: f64,
+    /// Accumulated energy from phase changes (microphysics, condensation
+    /// and convection) per grid column, J m⁻².
+    latent_column: Vec<f64>,
+    /// Accumulated energy from flux corrections per grid column, J m⁻².
+    correction_column: Vec<f64>,
     /// Water (kg) and energy (J) added so far by the spectral truncation
     /// of grid-point microphysics increments.
     defect: [f64; 2],
@@ -668,6 +686,8 @@ impl PrimitiveEquations {
             moisture: None,
             rain: vec![0.0; size],
             latent: 0.0,
+            latent_column: Vec::new(),
+            correction_column: Vec::new(),
             defect: [0.0; 2],
             transport: None,
             fixer: 0.0,
@@ -979,7 +999,8 @@ impl PrimitiveEquations {
         });
         let mut cols = Vec::with_capacity(size);
         let mut exchange = Vec::with_capacity(size);
-        for (i, (mut o, ex)) in results.into_iter().enumerate() {
+        let mut exchange_heating = vec![0.0; size];
+        for (i, (mut o, mut ex)) in results.into_iter().enumerate() {
             if let Some(c) = &self.correction {
                 // Lowest layer: dT = g ΔH/(c_p,m Δp), dq = g ΔE/Δp.
                 let k = nk - 1;
@@ -987,10 +1008,14 @@ impl PrimitiveEquations {
                 let qk = if moist { q[k][i] } else { 0.0 };
                 let cpm = self.gas.cp * (1.0 + self.moist_factors().1 * qk);
                 o[2][k] += self.planet.g * c[i][0] / (cpm * dp);
+                let mut heating = c[i][0];
                 if moist {
                     o[3][k] += self.planet.g * c[i][1] / dp;
+                    heating += self.gas.cp * self.moist_factors().1 * t[k][i] * c[i][1];
                 }
+                exchange_heating[i] = heating;
             }
+            ex.correction_heating = exchange_heating[i];
             cols.push(o);
             exchange.push(ex);
         }
@@ -1439,10 +1464,23 @@ impl PrimitiveEquations {
             }
         }
         self.correction = None;
-        // Precipitation from column physics (convection) joins the total.
+        // Precipitation from column physics (convection) joins the total,
+        // and so do the energies of its phase changes and of the flux
+        // corrections.
         for (r, x) in self.rain.iter_mut().zip(&self.exchange) {
             *r += (x.rain + x.snow) * h;
         }
+        let size = self.exchange.len();
+        self.latent_column.resize(size, 0.0);
+        self.correction_column.resize(size, 0.0);
+        let mut convective = vec![0.0; size];
+        for (i, x) in self.exchange.iter().enumerate() {
+            self.latent_column[i] += x.latent_heating * h;
+            self.correction_column[i] += x.correction_heating * h;
+            convective[i] = x.latent_heating * h;
+        }
+        let a2 = self.planet.radius * self.planet.radius;
+        self.latent += self.sht.integrate(&convective) * a2;
         if self.moisture.is_some_and(|m| m.condensation) {
             self.condense(h);
         }
@@ -1617,6 +1655,10 @@ impl PrimitiveEquations {
         }
         let a2 = self.planet.radius * self.planet.radius;
         self.latent += self.sht.integrate(&heat) * a2;
+        self.latent_column.resize(heat.len(), 0.0);
+        for (x, e) in self.latent_column.iter_mut().zip(&heat) {
+            *x += e;
+        }
     }
 
     /// Cloud microphysics of every grid column after a step: the T, q and
@@ -1776,6 +1818,29 @@ impl PrimitiveEquations {
             }
         }
         self.latent += self.sht.integrate(&heat) * a2;
+        self.latent_column.resize(size, 0.0);
+        for (x, e) in self.latent_column.iter_mut().zip(&heat) {
+            *x += e;
+        }
+    }
+
+    /// Accumulated energy (J m⁻², per grid column) that phase changes have
+    /// added to the air: large-scale condensation or cloud microphysics
+    /// after each step, and convection inside it
+    /// ([`SurfaceExchange::latent_heating`]). Measured as the change of
+    /// the model's total energy (see [`PrimitiveEquations::mass_and_energy`]
+    /// for its reference states), so it includes the change of c_p,m as
+    /// precipitation leaves at fixed p_s. Its global integral is
+    /// [`PrimitiveEquations::water_budget`]'s third value.
+    pub fn latent_energy(&self) -> &[f64] {
+        &self.latent_column
+    }
+
+    /// Accumulated energy (J m⁻², per grid column) that the flux corrections
+    /// of [`PrimitiveEquations::add_surface_correction`] have added to the
+    /// air ([`SurfaceExchange::correction_heating`]).
+    pub fn correction_energy(&self) -> &[f64] {
+        &self.correction_column
     }
 
     /// Largest relative correction |f − 1| that the global water fixer of
@@ -1912,6 +1977,13 @@ impl PrimitiveEquations {
     /// ∫ [Σ_k (c_p,m T_k + |v_k|²/2) Δσ_k + Φ_s] p_s dA / g (J), with
     /// c_p,m = c_p(1 + (δ − 1)q), the invariants of the adiabatic,
     /// frictionless equations (Simmons & Burridge 1981).
+    ///
+    /// Reference states: dry air and vapour count as c_p T and c_p,v T
+    /// (zero enthalpy at 0 K, constant heat capacities); cloud condensate
+    /// and precipitation carry no energy in E (their mass is not part of
+    /// p_s either), so latent heat appears as heating when vapour
+    /// condenses ([`PrimitiveEquations::latent_energy`]) and leaves with
+    /// nothing when precipitation falls out.
     pub fn mass_and_energy(&self) -> (f64, f64) {
         let ps = self.surface_pressure();
         let a2 = self.planet.radius * self.planet.radius;
