@@ -242,8 +242,10 @@ dependencies = [
 name = "worldsim-coupling"
 version = "0.1.0"
 dependencies = [
+ "worldsim-chemistry",
  "worldsim-constants",
  "worldsim-fluids",
+ "worldsim-integrate",
  "worldsim-solids",
  "worldsim-thermo",
  "worldsim-units",

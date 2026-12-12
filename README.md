@@ -259,3 +259,14 @@ first half of reacting flow). Gate: matches Cantera 3.2 on 13 species,
 91 diffusion pairs and burned/unburned mixtures within 0.5 %, and measured
 reference correlations for N2, O2, Ar, H2, CO2, CH4 within 6–8 %. Model
 card: `docs/models/gas-transport.md`.
+
+**M7d Laminar premixed flame** (`worldsim-coupling::flame`)
+
+A freely propagating one-dimensional flame: GRI-Mech 3.0 kinetics and
+thermochemistry, mixture-averaged transport and low-Mach ideal-gas flow
+solved together, with the burning velocity as the eigenvalue (damped
+Newton with time-stepping fallback, adaptive grid). Gate: stoichiometric
+hydrogen/air at 300 K and 1 atm burns at 2.342 m/s against Cantera
+FreeFlame's 2.332 m/s on the same data and grid criteria (0.45 %, the gap
+shrinking with refinement); elements conserved through the flame to 1e-13.
+Model card: `docs/models/premixed-flame.md`.
