@@ -8,8 +8,9 @@
 //! ColorChecker "foliage" patch, and the river is liquid water at the
 //! given temperature (IAPWS-95 + R9-97, Pope & Fry absorption).
 //!
-//! The river surface is flat and still: the engine has no free-surface
-//! river flow yet (see the model card).
+//! The river surface carries wind waves (Elfouhaily et al. 1997 spectrum,
+//! capillary–gravity dispersion) but no current: the engine's river-flow
+//! solver is not connected yet (see the model cards).
 //!
 //! Coordinates: metres, +x east, +y up, +z south.
 
@@ -18,6 +19,7 @@ use crate::material::Material;
 use crate::math::{Rng, Vec3};
 use crate::optics::{bk7_refractive_index, gold, Water};
 use crate::spectrum::{colorchecker, Tabulated};
+use crate::waves::{water_surface_tension, WaveField, WindSea};
 use worldsim_units::prelude::{Pressure, ThermodynamicTemperature};
 use worldsim_units::si::{pressure::pascal, thermodynamic_temperature::kelvin};
 
@@ -86,8 +88,9 @@ impl TownLayout {
     }
 }
 
-/// Materials of the town; the river at `water_temperature` and 1 atm.
-pub fn materials(water_temperature: f64) -> Vec<Material> {
+/// Materials of the town; the river at `water_temperature` (K) and 1 atm,
+/// with wind waves `waves` on it (flat if `None`).
+pub fn materials(water_temperature: f64, waves: Option<WaveField>) -> Vec<Material> {
     let water = Water::new(
         ThermodynamicTemperature::new::<kelvin>(water_temperature),
         Pressure::new::<pascal>(101_325.0),
@@ -105,7 +108,10 @@ pub fn materials(water_temperature: f64) -> Vec<Material> {
             alpha: 0.2,
         },
         Material::Diffuse(colorchecker("neutral 6.5 (.44 D)")),
-        Material::Water(Box::new(water)),
+        Material::Water {
+            water: Box::new(water),
+            waves: waves.map(std::sync::Arc::new),
+        },
         Material::Diffuse(colorchecker("dark skin")),
         Material::Diffuse(colorchecker("foliage")),
         Material::Diffuse(colorchecker("white 9.5 (.05 D)")),
@@ -442,5 +448,26 @@ fn trees(m: &mut MeshBuilder, l: &TownLayout) {
             }
         }
         x += 14.0;
+    }
+}
+
+/// The wind sea on the river: wind `u10` (m s⁻¹) blowing over `fetch` m of
+/// water at `water_temperature` (K), the river's depth from the layout,
+/// density from IAPWS-95, surface tension from IAPWS R1-76, standard gravity.
+pub fn river_sea(layout: &TownLayout, water_temperature: f64, u10: f64, fetch: f64) -> WindSea {
+    use worldsim_units::si::{
+        acceleration::meter_per_second_squared, mass_density::kilogram_per_cubic_meter,
+    };
+    let water = Water::new(
+        ThermodynamicTemperature::new::<kelvin>(water_temperature),
+        Pressure::new::<pascal>(101_325.0),
+    );
+    WindSea {
+        u10,
+        fetch,
+        gravity: worldsim_constants::typed::standard_gravity().get::<meter_per_second_squared>(),
+        density: water.density.get::<kilogram_per_cubic_meter>(),
+        surface_tension: water_surface_tension(water_temperature),
+        depth: layout.water_level - layout.bed_level,
     }
 }

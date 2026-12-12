@@ -5,6 +5,7 @@ use std::f64::consts::PI;
 use crate::math::Vec3;
 use crate::optics::{fresnel_conductor, MetalIndex, Water};
 use crate::spectrum::Tabulated;
+use crate::waves::WaveField;
 
 /// How a surface scatters light.
 #[derive(Debug, Clone)]
@@ -21,9 +22,15 @@ pub enum Material {
         /// GGX roughness α (RMS microfacet slope / √2).
         alpha: f64,
     },
-    /// The flat free surface of a body of liquid water; the volume below
-    /// absorbs with water's absorption coefficient.
-    Water(Box<Water>),
+    /// The free surface of a body of liquid water, its mean plane given by
+    /// the geometry (normal up) and its slopes by an optional wind-wave
+    /// field; the volume below absorbs with water's absorption coefficient.
+    Water {
+        /// The water's optical properties.
+        water: Box<Water>,
+        /// Wind waves on the surface (flat if `None`).
+        waves: Option<std::sync::Arc<WaveField>>,
+    },
     /// A smooth glass pane in front of an unlit interior: Fresnel
     /// reflection with refractive index n(λ); the transmitted light is
     /// absorbed inside (rooms are not modelled).

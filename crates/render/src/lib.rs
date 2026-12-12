@@ -31,3 +31,4 @@ pub mod math;
 pub mod optics;
 pub mod sky;
 pub mod spectrum;
+pub mod waves;
