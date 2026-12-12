@@ -2,7 +2,8 @@
 """Vendor an ecCKD gas-optics model definition (netCDF) as text.
 
 Source: ecRad (github.com/ecmwf-ifs/ecrad, Apache 2.0), data/
-ecckd-1.0_lw_climate_fsck-32b_ckd-definition.nc, made by the ecCKD tool
+ecckd-1.0_lw_climate_fsck-32b_ckd-definition.nc (longwave) and
+ecckd-1.4_sw_climate_rgb-32b_ckd-definition.nc (shortwave), made by the ecCKD tool
 (Hogan & Matricardi, J. Adv. Model. Earth Syst. 14, e2022MS003033 (2022))
 from the CKDMIP LBLRTM spectra.
 
@@ -11,8 +12,10 @@ Usage: gen_ecckd.py MODEL.nc OUT.txt   (needs python3-netCDF4)
 Layout (all on whitespace-separated lines, numbers as in the file):
   pressure N p...                 LUT pressures, Pa (uniform in ln p)
   temperature NT NP t...          LUT temperatures, K, [NT][NP]
-  temperature_planck N t...       Planck LUT temperatures, K (uniform)
-  planck NT NG v...               Planck flux per g point, W m-2, [NT][NG]
+  temperature_planck N t...       Planck LUT temperatures, K (uniform)   (longwave)
+  planck NT NG v...               Planck flux per g point, W m-2, [NT][NG] (longwave)
+  solar_irradiance NG v...        TOA solar flux per g point, W m-2 (shortwave)
+  rayleigh NG v...                Rayleigh molar scattering coeff, m2 mol-1 (shortwave)
   band_number NG b...             band of each g point (0-based)
   band_edges NB w1... w2...       band edges, cm-1
   gas NAME CODE                   concentration dependence code 0-3
@@ -42,10 +45,16 @@ def main(src, out):
         f.write(f"pressure {p.size} {fmt(p)}\n")
         t = d["temperature"][:]
         f.write(f"temperature {t.shape[0]} {t.shape[1]} {fmt(t)}\n")
-        tp = d["temperature_planck"][:]
-        f.write(f"temperature_planck {tp.size} {fmt(tp)}\n")
-        pl = d["planck_function"][:]
-        f.write(f"planck {pl.shape[0]} {pl.shape[1]} {fmt(pl)}\n")
+        if "planck_function" in d.variables:
+            tp = d["temperature_planck"][:]
+            f.write(f"temperature_planck {tp.size} {fmt(tp)}\n")
+            pl = d["planck_function"][:]
+            f.write(f"planck {pl.shape[0]} {pl.shape[1]} {fmt(pl)}\n")
+        else:
+            si = d["solar_irradiance"][:]
+            f.write(f"solar_irradiance {si.size} {fmt(si)}\n")
+            r = d["rayleigh_molar_scattering_coeff"][:]
+            f.write(f"rayleigh {r.size} {fmt(r)}\n")
         bn = d["band_number"][:]
         f.write(f"band_number {bn.size} {fmt(bn)}\n")
         w1, w2 = d["wavenumber1_band"][:], d["wavenumber2_band"][:]

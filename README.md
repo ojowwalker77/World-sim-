@@ -182,7 +182,11 @@ longwave k-distribution (32 g-points, Apache-2.0), on the column interface.
 It reproduces the line-by-line fluxes to 0.14 W m⁻² rms in OLR and heating
 rates to 0.2 K/day, and holds on 50 independent profiles. U.S. Standard
 Atmosphere: OLR 259.2 W m⁻², CO₂ doubling forcing 2.74 W m⁻² at the top
-and 5.22 at the tropopause (line by line: 259.6, 2.79, 5.19). Model card
+and 5.22 at the tropopause (line by line: 259.6, 2.79, 5.19). Sunlight uses
+the ecCKD 1.4 shortwave model (gas absorption and Rayleigh scattering):
+against CKDMIP's line-by-line shortwave fluxes on 100 profiles and five sun
+angles, reflected sunlight agrees to 0.35 W m⁻² rms and heating rates to
+0.1 K/day, including the 50 profiles it was not trained on. Model card
 `docs/models/ckd-gas-optics.md`.
 
 Next: **M2b** rigid-body rotation (Euler's equations), and water follow-ups:
