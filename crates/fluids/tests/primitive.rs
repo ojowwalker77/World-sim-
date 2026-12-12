@@ -1,6 +1,7 @@
 //! Verification of the hydrostatic primitive-equation dynamical core.
 
 use std::f64::consts::PI;
+use worldsim_fluids::cloud_cover::{CloudLayers, XuRandall};
 use worldsim_fluids::clouds::{SimpleIce, WarmRain};
 use worldsim_fluids::primitive::{
     saturation_adjustment, ColumnForcing, ColumnState, ColumnTendency, DryAir, HeldSuarez,
@@ -343,6 +344,8 @@ fn held_suarez_equilibrium_temperature_values() {
             v: &[0.0],
             t: &[0.0],
             q: &[0.0],
+            cloud_water: &[],
+            cloud_ice: &[],
             cp: &[CP],
             gravity: G,
             r_dry: R,
@@ -609,6 +612,64 @@ fn icy_wave_closes_water_and_energy_budgets() {
          precipitation {fallen:.3e} kg, residual: water {water:.2e}, energy {energy:.2e}"
     );
     assert!(liquid > 0.0 && ice > 0.0 && fallen > 0.0 && snow > 0.0);
+    // Column physics sees the model's cloud: summed over layers and
+    // integrated over the globe, the condensate the columns receive is the
+    // model's own cloud liquid and ice (same grid values and quadrature).
+    let a2 = A * A;
+    let signed = |species: usize| {
+        let g = m.map_columns(|c| {
+            let x = if species == 0 {
+                c.cloud_water
+            } else {
+                c.cloud_ice
+            };
+            (0..c.t.len())
+                .map(|k| x[k] * (c.sigma_half[k + 1] - c.sigma_half[k]) * c.ps / c.gravity)
+                .sum::<f64>()
+        });
+        m.transform().integrate(&g) * a2
+    };
+    let (sl, si) = (signed(0), signed(1));
+    assert!((sl / liquid - 1.0).abs() < 1e-12 && (si / ice - 1.0).abs() < 1e-12);
+    // The water paths handed to radiation drop the negative undershoots of
+    // the spectrally represented condensate, so they hold more water than
+    // the model (reported; docs/models/cloud-cover.md).
+    let scheme = XuRandall::default();
+    let layers = m.map_columns(|c| scheme.column(c));
+    let path = |f: &dyn Fn(&CloudLayers) -> f64| {
+        let g: Vec<f64> = layers.iter().map(f).collect();
+        m.transform().integrate(&g) * a2
+    };
+    let lwp = path(&|c| c.liquid_water_path.iter().sum());
+    let iwp = path(&|c| c.ice_water_path.iter().sum());
+    let (cloudy, total) = layers
+        .iter()
+        .flat_map(|c| c.fraction.iter())
+        .fold((0.0, 0.0), |(c, n), f| (c + f, n + 1.0));
+    eprintln!(
+        "icy wave cloud cover: mean layer cover {:.3}; water paths exceed the model's \
+         cloud by {:.3} (liquid), {:.3} (ice) from clipped negative undershoots",
+        cloudy / total,
+        lwp / liquid - 1.0,
+        iwp / ice - 1.0
+    );
+    assert!(lwp >= liquid && iwp >= ice && cloudy > 0.0);
+    // Condensate is diagnosed clear only where the spectral vapour field
+    // has undershot to q ≤ 0 (R ≤ 0).
+    let clear_wet = m.map_columns(|c| {
+        (0..c.t.len()).all(|k| {
+            let l = c.cloud_water[k].max(0.0) + c.cloud_ice[k].max(0.0);
+            let f = scheme.layer(
+                c.t[k],
+                c.sigma[k] * c.ps,
+                c.q[k],
+                c.cloud_water[k],
+                c.cloud_ice[k],
+            );
+            !(l > 0.0 && f == 0.0) || c.q[k] <= 0.0
+        })
+    });
+    assert!(clear_wet.iter().all(|x| *x));
     // Same pre-registered bound as the warm-cloud wave (docs/models/clouds.md).
     assert!(
         water.abs() < 1e-5 && energy.abs() < 1e-5,

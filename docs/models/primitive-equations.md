@@ -118,6 +118,12 @@ autoconversion, accretion, rain evaporation, deposition to snow and
 melting (model card `docs/models/clouds.md`). Without it, condensate
 rains out at once as before.
 
+Column physics receives the cloud liquid and ice of each layer
+(`ColumnState::cloud_water`, `cloud_ice`, empty when not carried). The
+cloud-cover diagnostic `worldsim_fluids::cloud_cover::XuRandall` turns them
+into per-layer cloud fraction and liquid and ice water paths for radiation
+(model card `docs/models/cloud-cover.md`).
+
 ## Parameters
 None tuned. Test values (JW06): a = 6.371229 × 10⁶ m, Ω = 7.29212 × 10⁻⁵ s⁻¹,
 g = 9.80616 m s⁻², R = 287.0, c_p = 1004.5 J kg⁻¹ K⁻¹, p₀ = 10⁵ Pa.

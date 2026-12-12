@@ -128,6 +128,8 @@ impl Column {
             v: &self.zero,
             t: &self.t,
             q: &self.q,
+            cloud_water: &[],
+            cloud_ice: &[],
             cp: &self.cp,
             gravity: G,
             r_dry: R,
