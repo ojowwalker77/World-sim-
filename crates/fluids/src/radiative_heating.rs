@@ -18,7 +18,8 @@
 //! and emissivity come from the coupled surface
 //! ([`crate::primitive::PrimitiveEquations::set_surface`]) when there is
 //! one, otherwise from the prescribed values given here. The surface
-//! fluxes (SW and LW, up and down) are reported in the surface exchange.
+//! fluxes (SW and LW, up and down) at the surface and at the top of the
+//! atmosphere are reported in the surface exchange.
 //!
 //! Model card: `docs/models/primitive-equations.md` (radiation section).
 
@@ -156,6 +157,10 @@ impl<L: LongwaveOptics, S: ShortwaveOptics> ColumnForcing for RadiativeHeating<L
         out.surface.sw_up += r.sw_up[k];
         out.surface.lw_down += r.lw_down[k];
         out.surface.lw_up += r.lw_up[k];
+        out.surface.toa_sw_down += r.sw_down[0];
+        out.surface.toa_sw_up += r.sw_up[0];
+        out.surface.toa_lw_down += r.lw_down[0];
+        out.surface.toa_lw_up += r.lw_up[0];
     }
 }
 

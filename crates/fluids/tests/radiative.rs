@@ -128,3 +128,41 @@ fn radiative_heating_closes_the_energy_budget_over_a_day() {
     let night = (0..nlon).find(|&i| (lon(i) - PI).cos() > 0.99).unwrap();
     assert!(sw[eq * nlon + day] > 1000.0 && sw[eq * nlon + night] == 0.0);
 }
+
+#[test]
+fn top_and_surface_fluxes_in_the_exchange_close_the_energy_budget() {
+    // The step-mean fluxes reported at the top of the atmosphere and at the
+    // surface carry the step's own weights, so over a day
+    // E(t) − E(0) = Σ Δt ∫ (net down at top − net down at surface) dA.
+    // Pre-registered: 1e-5 relative (as the trapezoid check above).
+    let dt = 1800.0;
+    let mut m = model(10, 8).with_forcing(grey(dt));
+    atmosphere(&mut m);
+    let (_, e0) = m.mass_and_energy();
+    let (mut work, mut olr_mean) = (0.0, 0.0);
+    for _ in 0..48 {
+        m.step(Time::new::<second>(dt));
+        let x = m.surface_exchange();
+        let net: Vec<f64> = x
+            .iter()
+            .map(|e| {
+                (e.toa_sw_down - e.toa_sw_up + e.toa_lw_down - e.toa_lw_up)
+                    - (e.sw_down - e.sw_up + e.lw_down - e.lw_up)
+            })
+            .collect();
+        let olr: Vec<f64> = x.iter().map(|e| e.toa_lw_up).collect();
+        work += dt * m.transform().integrate(&net) * A * A;
+        olr_mean += m.transform().integrate(&olr) / (4.0 * PI) / 48.0;
+        assert!(x
+            .iter()
+            .all(|e| e.toa_lw_down == 0.0 && e.toa_sw_down >= 0.0));
+    }
+    let (_, e1) = m.mass_and_energy();
+    let resid = (e1 - e0 - work) / work.abs();
+    eprintln!(
+        "1 day, top − surface fluxes: ΔE {:.4e} J, Σ flux {work:.4e} J, residual {resid:.2e}, mean OLR {olr_mean:.1} W/m²",
+        e1 - e0
+    );
+    assert!(resid.abs() < 1e-5, "{resid}");
+    assert!(olr_mean > 100.0 && olr_mean < 400.0);
+}

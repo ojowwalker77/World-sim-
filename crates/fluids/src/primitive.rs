@@ -299,6 +299,15 @@ pub struct SurfaceExchange {
     pub rain: f64,
     /// Snow reaching the surface, kg m⁻² s⁻¹ (downward).
     pub snow: f64,
+    /// Incoming shortwave at the top of the atmosphere, W m⁻² (zero
+    /// without radiation; the same step weights as the surface terms).
+    pub toa_sw_down: f64,
+    /// Reflected shortwave leaving the top of the atmosphere, W m⁻².
+    pub toa_sw_up: f64,
+    /// Downward longwave at the top (normally zero), W m⁻².
+    pub toa_lw_down: f64,
+    /// Outgoing longwave radiation at the top, W m⁻².
+    pub toa_lw_up: f64,
 }
 
 impl SurfaceExchange {
@@ -316,6 +325,10 @@ impl SurfaceExchange {
         self.lw_up += w * o.lw_up;
         self.rain += w * o.rain;
         self.snow += w * o.snow;
+        self.toa_sw_down += w * o.toa_sw_down;
+        self.toa_sw_up += w * o.toa_sw_up;
+        self.toa_lw_down += w * o.toa_lw_down;
+        self.toa_lw_up += w * o.toa_lw_up;
     }
 }
 
