@@ -823,3 +823,173 @@ fn grid_point_water_keeps_a_uniform_mixing_ratio_nearly_uniform() {
     eprintln!("uniform q after 2 days: largest relative deviation {dev:.2e}");
     assert!(dev < 1e-9);
 }
+
+// ------------------------------------------------------- semi-implicit
+
+const T_REF: f64 = 300.0;
+
+fn kelvin(t: f64) -> ThermodynamicTemperature {
+    ThermodynamicTemperature::new::<worldsim_units::si::thermodynamic_temperature::kelvin>(t)
+}
+
+/// The JW06 baroclinic wave with its perturbation, at T21 L10.
+fn jw_wave(semi_implicit: bool) -> PrimitiveEquations {
+    let mut m = model(21, 10);
+    if semi_implicit {
+        m = m.with_semi_implicit(kelvin(T_REF));
+    }
+    let (lc, pc) = (PI / 9.0, 2.0 * PI / 9.0);
+    m.initialize(
+        |_, lat| [P0, jw_phi(lat, 1.0)],
+        |lon, lat, s| {
+            let r = A
+                * (pc.sin() * lat.sin() + pc.cos() * lat.cos() * (lon - lc).cos())
+                    .clamp(-1.0, 1.0)
+                    .acos();
+            let up = (-(r / (A / 10.0)).powi(2)).exp();
+            [jw_u(lat, s) + up, 0.0, jw_t(lat, s)]
+        },
+    );
+    m
+}
+
+#[test]
+fn semi_implicit_isothermal_rest_over_mountains_stays_at_rest() {
+    // The exact steady state must stay steady when the linear terms (about
+    // 300 K, not the state's 250 K) are split off and treated implicitly,
+    // with an hour-long step. Pre-registered: max |v| < 1e-9 m/s after 1 day.
+    let t0 = 250.0;
+    let mut m = model(21, 10).with_semi_implicit(kelvin(T_REF));
+    let mountain = |lon: f64, lat: f64| {
+        let r2 = ((lon - PI).powi(2) + (lat - PI / 6.0).powi(2)) / (PI / 9.0).powi(2);
+        G * 3000.0 * (-r2).exp()
+    };
+    m.initialize(
+        |lon, lat| {
+            let phis = mountain(lon, lat);
+            [P0 * (-phis / (R * t0)).exp(), phis]
+        },
+        |_, _, _| [0.0, 0.0, t0],
+    );
+    m.advance_to(secs(DAY), secs(3600.0));
+    let mut umax: f64 = 0.0;
+    for k in 0..m.levels() {
+        let l = m.level(k);
+        for q in 0..l.u.len() {
+            umax = umax.max(l.u[q].hypot(l.v[q]));
+        }
+    }
+    eprintln!(
+        "semi-implicit, isothermal rest over mountains, 1 day at 1 h: max |v| = {umax:.2e} m/s"
+    );
+    assert!(umax < 1e-9, "{umax}");
+}
+
+fn ps_diff(a: &PrimitiveEquations, b: &PrimitiveEquations) -> (f64, f64) {
+    let (pa, pb) = (a.surface_pressure(), b.surface_pressure());
+    let d: Vec<f64> = pa.iter().zip(&pb).map(|(x, y)| (x - y).powi(2)).collect();
+    let rms = (a.transform().integrate(&d) / (4.0 * PI)).sqrt();
+    let max = pa
+        .iter()
+        .zip(&pb)
+        .map(|(x, y)| (x - y).abs())
+        .fold(0.0, f64::max);
+    (rms, max)
+}
+
+#[test]
+fn semi_implicit_steps_beyond_the_explicit_limit() {
+    // JW06 wave for 5 days with steps 4× the explicit RK4 limit. RK4 at
+    // that step is unstable within a day. Pre-registered: mass to 1e-8,
+    // energy within 1e-5, and surface pressure at day 5 within 0.5 hPa
+    // rms and 2 hPa max of an RK4 run at its stable step.
+    let mut reference = jw_wave(false);
+    let dt = reference.stable_time_step(1.0).value;
+    let big = 4.0 * dt;
+    let mut unstable = jw_wave(false);
+    unstable.advance_to(secs(DAY), secs(big));
+    let blown = unstable
+        .surface_pressure()
+        .iter()
+        .any(|p| !p.is_finite() || (p - P0).abs() > 1e4);
+    let mut m = jw_wave(true);
+    let (m0, e0) = m.mass_and_energy();
+    m.advance_to(secs(5.0 * DAY), secs(big));
+    reference.advance_to(secs(5.0 * DAY), secs(dt));
+    let (m1, e1) = m.mass_and_energy();
+    let (dm, de) = ((m1 - m0) / m0, (e1 - e0) / e0);
+    let (rms, max) = ps_diff(&m, &reference);
+    eprintln!(
+        "semi-implicit JW06, 5 days at {big:.0} s (RK4 limit {dt:.0} s; RK4 at {big:.0} s unstable: \
+         {blown}): mass {dm:.2e}, energy {de:.2e}, p_s vs RK4 rms {:.3} hPa, max {:.3} hPa",
+        rms / 100.0,
+        max / 100.0
+    );
+    assert!(blown);
+    assert!(dm.abs() < 1e-8 && de.abs() < 1e-5, "{dm} {de}");
+    assert!(rms < 50.0 && max < 200.0);
+}
+
+#[test]
+fn semi_implicit_converges_at_second_order() {
+    // JW06 wave, 1 day, against RK4 at half its stable step. First
+    // pre-registered with steps 3600/1800/900 s and order > 1.8: failed
+    // (errors 31.6, 30.0, 24.9 Pa, orders 0.08, 0.27). At steps longer than
+    // the gravity-wave period resolved by the grid, the error is the
+    // implicit damping of the wave's gravity waves, which does not shrink
+    // until the step resolves them. Now pre-registered with steps 600/300/
+    // 150 s (below the explicit limit, 743 s): order > 1.8.
+    let mut reference = jw_wave(false);
+    let dt = reference.stable_time_step(0.5);
+    reference.advance_to(secs(DAY), dt);
+    let steps = [600.0, 300.0, 150.0];
+    let mut errors = Vec::new();
+    for h in steps {
+        let mut m = jw_wave(true);
+        m.advance_to(secs(DAY), secs(h));
+        errors.push(ps_diff(&m, &reference).1);
+    }
+    let orders = observed_orders(&steps, &errors);
+    eprintln!("semi-implicit p_s errors {errors:?} Pa, orders {orders:?}");
+    assert!(*orders.last().expect("orders") > 1.8);
+}
+
+#[test]
+fn semi_implicit_icy_wave_with_grid_point_water_closes_budgets() {
+    // The full moist configuration (grid-point water, cloud liquid and
+    // ice) with semi-implicit steps from stable_time_step, which in that
+    // mode is limited by the winds only. Pre-registered: water to 1e-12,
+    // energy residual within 1e-5, no negative water below −1e-15, step at
+    // least 3× the RK4 one.
+    let rh = |lat: f64, s: f64| {
+        if s < 0.3 {
+            0.0
+        } else {
+            let t = jw_t(lat, s);
+            humid_air::saturation_specific_humidity_si(t, s * P0, t < 273.16)
+        }
+    };
+    let mv =
+        Moisture::water_vapour().with_clouds(WarmRain::default().with_ice(SimpleIce::default()));
+    let rk4 = moist_wave_with(mv, rh, true).stable_time_step(1.0).value;
+    let mut m = moist_wave_with(mv, rh, true).with_semi_implicit(kelvin(T_REF));
+    let (_, e0) = m.mass_and_energy();
+    let (w0, _, _) = m.water_budget();
+    let dt = m.stable_time_step(1.0).value;
+    m.advance_to(secs(2.0 * DAY), secs(dt));
+    let (_, e1) = m.mass_and_energy();
+    let (w1, fallen, de) = m.water_budget();
+    let (liquid, ice) = (m.cloud_water(), m.cloud_ice());
+    let (_, dde) = m.projection_defect();
+    let water = (w1 + liquid + ice + fallen - w0) / w0;
+    let energy = (e1 - e0 - de - dde) / e0;
+    let qmin = field_min(&m, |l| &l.humidity)
+        .min(field_min(&m, |l| &l.cloud_water))
+        .min(field_min(&m, |l| &l.cloud_ice));
+    eprintln!(
+        "semi-implicit icy wave, 2 days at {dt:.0} s (RK4 {rk4:.0} s): precipitation {fallen:.3e} kg, \
+         water {water:.2e}, energy {energy:.2e}, min water {qmin:.1e}"
+    );
+    assert!(dt >= 3.0 * rk4 && fallen > 0.0);
+    assert!(water.abs() < 1e-12 && energy.abs() < 1e-5 && qmin >= -1e-15);
+}

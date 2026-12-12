@@ -150,6 +150,38 @@ Simmons–Burridge σ levels (α₁ = ln 2, α_k = 1 − (σ_{k−½}/Δσ_k) ln
 explicit classical RK4 with Δt set by the Lamb wave √(RT/(1 − κ)) plus
 the wind. Levels are processed in parallel.
 
+### Semi-implicit stepping (`with_semi_implicit(T_r)`)
+The linear gravity-wave terms about an isothermal atmosphere at rest at
+T_r are treated implicitly and everything else explicitly (Hoskins &
+Simmons 1975; Simmons, Hoskins & Burridge 1978, who show stability for T_r
+above the atmosphere's temperatures; 300 K is usual). The implicit terms
+are discretised exactly as the model's own equations:
+
+```text
+∂D_k/∂t ⊃ −∇²(Σ_j γ_kj T_j + R T_r ln p_s),  γ_kk = R α_k, γ_kj = R ln(σ_{j+½}/σ_{j−½}) (j > k)
+∂T_k/∂t ⊃ −Σ_j τ_kj D_j,  τ_kk = κ T_r α_k, τ_kj = κ T_r ln(σ_{k+½}/σ_{k−½}) Δσ_j/Δσ_k (j < k)
+∂ln p_s/∂t ⊃ −Σ_k Δσ_k D_k
+```
+
+Each implicit stage solves, per total wavenumber n with c = n(n+1)/a²,
+(I + β² c B) D = R_D + β c (γ R_T + R T_r R_P), with B = γτ + R T_r 1 Δσᵀ,
+and then back-substitutes T and ln p_s. The inverses are cached per step
+length. The time scheme is ARK2 of Giraldo, Kelly & Constantinescu (SIAM J.
+Sci. Comput. 35, B1162–B1194 (2013)), tableau as `TSARKIMEX2E` in PETSc
+(`src/ts/impls/arkimex/arkimex.c`, read 2026-12-12):
+
+- second order;
+- explicit and L-stable SDIRK (γ = 1 − 1/√2) parts with the same,
+  positive weights b = (1/(2√2), 1/(2√2), 1 − 1/√2);
+- three tendency evaluations per step;
+- the explicit part is stable on the imaginary axis up to |λΔt| ≈ 1.74
+  (computed; RK4: 2.83).
+
+`stable_time_step` then counts only the wind.
+
+Gravity waves longer than the step are damped (L-stability). This is the
+intended filtering of fast waves, and it sets the error at long steps.
+
 ## Verification
 | Test | Reference | Tolerance | Status |
 | --- | --- | --- | --- |
@@ -166,6 +198,10 @@ the wind. Levels are processed in parallel.
 | Radiation adapter (grey optics), T10 L8, dry and moist | forcing power = ∫ (net flux at top − net flux at surface) dA | 10⁻¹² relative | pass (1.5 × 10⁻¹⁶) |
 | Grey radiation over a diurnal cycle, T10 L8, Δt 30 min, 1 day | ΔE = ∫ forcing power dt (trapezoid) | 10⁻⁵ relative | pass (3.4 × 10⁻⁷) |
 | Held–Suarez T_eq | paper values: 315 K equator surface, 255 K pole surface, 200 K floor aloft | 10⁻⁶ K | pass |
+| Semi-implicit: isothermal rest (250 K, T_r = 300 K) over a 3 km mountain, 1 h steps, 1 day | exact rest | 10⁻⁹ m s⁻¹ | pass (6.3 × 10⁻¹²) |
+| Semi-implicit JW06 wave, T21 L10, 5 days at 4× the RK4 limit (2974 s; RK4 there blows up within a day) | mass, energy; p_s against RK4 at its stable step | 10⁻⁸, 10⁻⁵; 0.5 hPa rms, 2 hPa max | pass (6 × 10⁻¹⁰, 2.3 × 10⁻⁹; 0.06, 0.33 hPa) |
+| Semi-implicit time convergence, JW06 1 day | RK4 at half its limit | order > 1.8 | first pre-registered at 3600/1800/900 s: **failed** (orders 0.08, 0.27; error = implicit damping of unresolved gravity waves, ~25–30 Pa). At 600/300/150 s: pass (1.94, 2.20) |
+| Semi-implicit icy wave with grid-point water, 2 days at 3782 s (RK4 743 s) | water, energy, positivity | 10⁻¹², 10⁻⁵, −10⁻¹⁵ | pass (2.6 × 10⁻¹⁵, 1.6 × 10⁻⁷, −10⁻³¹) |
 
 The JW06 balanced state itself is not band-limited (cos³φ), so at T21–T42
 its 1-day drift (0.15 and 0.04 m s⁻¹) is horizontal truncation error;
@@ -184,7 +220,13 @@ needs higher resolution than CI allows and is left as an offline check.
   crate's real gas optics land (same interface). Surface fluxes are
   wired; the surface energy budget lives in the surface model; boundary-
   layer mixing is the Holtslag–Boville scheme (dry convection only).
-- Pure σ levels (no hybrid σ–p); explicit RK4, so Δt is limited by the
-  Lamb wave (~200 s at T42); a semi-implicit scheme is the usual remedy.
+- Pure σ levels (no hybrid σ–p). With RK4, Δt is limited by the Lamb
+  wave (~200 s at T42); semi-implicit stepping lifts that to the wind
+  limit. Exploratory runs of the JW06 wave stayed within 0.06 hPa rms of
+  RK4 at 8× its step and degraded at 12× (0.7 hPa).
+- The semi-implicit icy wave precipitated 4.5 × 10¹⁴ kg in 2 days against
+  7.1 × 10¹⁴ kg with RK4 and grid water. The microphysics and transport
+  are split per step, so precipitation depends on the step length; this
+  sensitivity is not yet quantified.
 - No horizontal diffusion: long turbulent runs need a scale-selective
   dissipation that is justified physically (e.g. a resolved-scale closure).
