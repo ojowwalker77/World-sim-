@@ -270,3 +270,17 @@ hydrogen/air at 300 K and 1 atm burns at 2.342 m/s against Cantera
 FreeFlame's 2.332 m/s on the same data and grid criteria (0.45 %, the gap
 shrinking with refinement); elements conserved through the flame to 1e-13.
 Model card: `docs/models/premixed-flame.md`.
+
+**M7e Surface energy balance** (`worldsim-coupling::surface`)
+
+The ground and the sea under the atmosphere: a land skin on a soil
+heat-conduction column and a TEOS-10 seawater slab ocean, each solving its
+energy balance (sunlight, long-wave, sensible and latent heat, storage)
+implicitly against the fluxes the atmosphere hands it, and returning the
+corrections so energy and water balance exactly on both sides. Evaporation
+over the sea uses the TEOS-10 activity of water in seawater (0.9815 at
+35 g/kg, matching GSW to 1e-16). Gates: the land skin follows the exact
+periodic surface-energy-balance solution on a semi-infinite soil at first
+order in time; a 50 m slab follows its exact annual cycle within 0.35 %;
+salt, water and heat budgets close to round-off. Model card:
+`docs/models/surface-energy-balance.md`.
