@@ -107,7 +107,11 @@ humidity q, prescribed surface skin temperature and surface albedo and
 emissivity, well-mixed gases and an ozone profile, and the exact time
 mean of the solar zenith angle over [t, t + averaging] from the Julian
 date of model time zero. Its heating dT/dt = (g/c_p,m)∂F_net/∂p deposits
-exactly the net flux absorbed between the top and the surface.
+exactly the net flux absorbed between the top and the surface. The
+step-mean fluxes at both ends (incoming and reflected shortwave and
+outgoing longwave at the top; shortwave and longwave up and down at the
+surface) are reported in `surface_exchange()` with the step's own
+weights, so a climate loop's energy budget closes against them.
 
 ## Clouds
 With `Moisture::water_vapour().with_clouds(WarmRain::default())` the
@@ -215,6 +219,7 @@ intended filtering of fast waves, and it sets the error at long steps.
 | Same wave from 95 % RH with condensation, 2 days | vapour + rain = initial; ΔE = condensation energy | 10⁻⁸, 10⁻⁸ | pass (1.4 × 10⁻¹⁰, 1.3 × 10⁻¹⁰) |
 | Radiation adapter (grey optics), T10 L8, dry and moist | forcing power = ∫ (net flux at top − net flux at surface) dA | 10⁻¹² relative | pass (1.5 × 10⁻¹⁶) |
 | Grey radiation over a diurnal cycle, T10 L8, Δt 30 min, 1 day | ΔE = ∫ forcing power dt (trapezoid) | 10⁻⁵ relative | pass (3.4 × 10⁻⁷) |
+| Step-mean top-of-atmosphere and surface fluxes in the exchange, same day | ΔE = Σ Δt ∫ (net down at top − net down at surface) dA | 10⁻⁵ relative | pass (5.7 × 10⁻¹⁰; mean OLR 264 W m⁻²) |
 | Held–Suarez T_eq | paper values: 315 K equator surface, 255 K pole surface, 200 K floor aloft | 10⁻⁶ K | pass |
 | Semi-implicit: isothermal rest (250 K, T_r = 300 K) over a 3 km mountain, 1 h steps, 1 day | exact rest | 10⁻⁹ m s⁻¹ | pass (6.3 × 10⁻¹²) |
 | Semi-implicit JW06 wave, T21 L10, 5 days at 4× the RK4 limit (2974 s; RK4 there blows up within a day) | mass, energy; p_s against RK4 at its stable step | 10⁻⁸, 10⁻⁵; 0.5 hPa rms, 2 hPa max | pass (6 × 10⁻¹⁰, 2.3 × 10⁻⁹; 0.06, 0.33 hPa) |
