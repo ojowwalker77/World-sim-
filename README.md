@@ -87,6 +87,16 @@ primitive equations in σ coordinates (spectral, Simmons–Burridge vertical):
 rest over mountains exact, balanced baroclinic flow at second order in the
 vertical, mass and energy conserved to 10⁻¹⁰ (`docs/models/primitive-equations.md`).
 
+Rivers and floods (`worldsim_fluids::shallow_water`): planar Saint-Venant
+equations over real terrain with the well-balanced hydrostatic
+reconstruction (Audusse et al. 2004), wetting and drying, Manning friction,
+and inflow-discharge, stage and normal-depth boundaries. A lake at rest over
+a bed with islands stays at rest to 10⁻¹⁶ m; Ritter and Stoker dam breaks,
+Thacker's oscillating paraboloids and flow over a bump (with a hydraulic jump
+placed within 0.35 cells) match the SWASHES exact solutions; uniform flow
+settles to Manning's normal depth within 10⁻⁵. Model card:
+`docs/models/shallow-water-planar.md`.
+
 **M3b Ice and phase changes** (`worldsim-thermo::ice`, `::phase`)
 
 Ice Ih from IAPWS-06 (official check table to the last printed digit), the
