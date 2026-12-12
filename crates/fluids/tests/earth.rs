@@ -110,13 +110,13 @@ fn earth_atmosphere_energy_budget_closes_with_its_reported_terms() {
     // Pre-registered: ΔE minus their sum within 1e-5 of the gross exchange
     // (Σ |terms|). FAILED: −1.29e-3 at 1 h steps (−1.35e-3 without the
     // correction, 5.8e-5 at 10 min, 7.1e-5 with RK4 at 10 min). The same
-    // run with no column physics at all (dynamics, grid water and
-    // microphysics only) leaves about the same absolute residual (−1.0e19 J
-    // in 12 h, ≈ −0.45 W m⁻²), so it is the energy error of the time
-    // splitting between the spectral dynamics and the grid-point water,
-    // not a missing physics term. Asserted here: the reported terms close
-    // the budget to that level (2e-3), the correction energy is what was
-    // applied, and the per-column latent energy sums to water_budget's.
+    // spin-up with dry air and no physics at all loses the same energy
+    // (−1.0e19 J in 12 h, −0.38 W m⁻² on day 1, −0.18 on day 4; −0.05 at
+    // 30 min steps): it is the time scheme's damping of the gravity waves
+    // of the adjustment from rest, not a missing physics term. Asserted
+    // here: the reported terms close the budget to that level (2e-3), the
+    // correction energy is what was applied, and the per-column latent
+    // energy sums to water_budget's.
     let half = PrimitiveEquations::uniform_levels(8);
     let rad = RadiativeHeating::new(
         ColumnRadiation::new(
