@@ -93,8 +93,8 @@ cells and very thick ice are both handled (the solver is implicit).
 Backward Euler for ice conduction and skin together: Newton on (T_s, h₁ …
 h_N) with a tridiagonal Jacobian, conductances frozen at the start of the
 step, steps limited to 10 K and 20 kJ/kg per iteration (the h–T relation
-has a corner at the melting point), converged to 1e-11 W m⁻² in every
-cell's heat rate. Unconditionally stable. Base freezing and melting:
+has a corner at the melting point), converged when every cell's heat-rate
+residual, or the update's change to it, is below 1e-9 W m⁻². Unconditionally stable. Base freezing and melting:
 secant iteration on the mass, with energy assigned by the exact transfer
 (so conservation does not depend on the iteration's last digits). Cells
 split above twice the target mass and merge below a hundredth of it, by

@@ -489,7 +489,8 @@ impl SeaIceSlab {
                         c[row] = -g_dn * st[i + 1].dt_dh;
                     }
                 }
-                let d = thomas(&a, &b, &c, r);
+                let r_skin = if clamped { 0.0 } else { r[0] };
+                let d = thomas(&a, &b, &c, r.clone());
                 let scale: f64 = self.cells.iter().map(|c| c.mass).fold(0.0, f64::max) / dt;
                 // Limit the Newton step (the enthalpy–temperature relation
                 // has a corner at the melting point): at most 10 K in T_s
@@ -506,9 +507,11 @@ impl SeaIceSlab {
                     hs[i] += d[i + 1];
                     biggest = biggest.max((d[i + 1] * self.cells[i].mass / dt).abs());
                 }
-                // Converged when the update changes the heat rates by less
-                // than 1e-11 W m⁻².
-                if biggest < 1e-11 {
+                // Converged when the residual heat rates or the update's
+                // change to them fall below 1e-9 W m⁻² (round-off of the
+                // rates is ~1e-11 for thick ice).
+                let worst_res = r.iter().skip(1).fold(r_skin.abs(), |m, v| m.max(v.abs()));
+                if biggest < 1e-9 || worst_res < 1e-9 {
                     return Ok((ts, hs));
                 }
             }
