@@ -22,11 +22,18 @@
 //! point is tabulated against temperature (linear interpolation, linear to
 //! zero below the table).
 //!
+//! A shortwave model has, instead of the Planck table, the solar flux at
+//! the top of the atmosphere in each g point (summing to 1361 W m⁻²) and a
+//! Rayleigh molar scattering coefficient per g point, so that the
+//! Rayleigh optical depth is Δp/(g M) k_R,i, as in ecRad
+//! (`calc_optical_depth_ckd_model`), scattering with phase-function
+//! asymmetry zero.
+//!
 //! Model card: `docs/models/ckd-gas-optics.md`.
 
 use std::sync::OnceLock;
 
-use crate::column::{Column, LongwaveOptics};
+use crate::column::{Column, LongwaveOptics, ShortwaveOptics};
 use crate::hitran::{isotopologues, molecule};
 
 /// Gases with their own concentration in [`MoleFractions`], in this order.
@@ -84,8 +91,13 @@ pub struct CkdModel {
     ng: usize,
     planck_t1: f64,
     planck_dt: f64,
-    /// Planck flux, W m⁻², [T][g].
+    /// Planck flux, W m⁻², [T][g] (longwave).
     planck: Vec<f64>,
+    /// Top-of-atmosphere solar flux per g point, W m⁻² (shortwave).
+    pub solar_irradiance: Vec<f64>,
+    /// Rayleigh molar scattering coefficient per g point, m² mol⁻¹
+    /// (shortwave).
+    pub rayleigh: Vec<f64>,
     /// Band of each g point.
     pub band_number: Vec<usize>,
     /// Band edges, m⁻¹ (lower, upper).
@@ -128,6 +140,8 @@ impl CkdModel {
             planck_t1: 0.0,
             planck_dt: 0.0,
             planck: vec![],
+            solar_irradiance: vec![],
+            rayleigh: vec![],
             band_number: vec![],
             band_edges: vec![],
             gases: vec![],
@@ -192,6 +206,12 @@ impl CkdModel {
                     m.ng = d[1];
                     m.planck = p.to_vec();
                 }
+                "solar_irradiance" => {
+                    let (d, f) = dims(1)?;
+                    m.ng = d[0];
+                    m.solar_irradiance = f.to_vec();
+                }
+                "rayleigh" => m.rayleigh = dims(1)?.1.to_vec(),
                 "band_number" => {
                     let (_, b) = dims(1)?;
                     m.band_number = b.iter().map(|&x| x as usize).collect();
@@ -246,6 +266,9 @@ impl CkdModel {
         if m.ng == 0 || m.np < 2 || m.nt < 2 || m.gases.is_empty() {
             return Err("incomplete model".into());
         }
+        if !m.solar_irradiance.is_empty() && m.rayleigh.len() != m.ng {
+            return Err("shortwave model without Rayleigh coefficients".into());
+        }
         Ok(m)
     }
 
@@ -259,6 +282,39 @@ impl CkdModel {
             ))
             .expect("vendored ecCKD model")
         })
+    }
+
+    /// ecCKD 1.4 shortwave climate model, 32 g points ("rgb-32b", the ecRad
+    /// default shortwave model), 250–50 000 cm⁻¹ in five bands.
+    pub fn sw_climate() -> &'static CkdModel {
+        static M: OnceLock<CkdModel> = OnceLock::new();
+        M.get_or_init(|| {
+            CkdModel::parse(include_str!(
+                "../data/ecckd/ecckd-1.4_sw_climate_rgb-32b.txt"
+            ))
+            .expect("vendored ecCKD model")
+        })
+    }
+
+    /// Whether this is a shortwave model.
+    pub fn is_shortwave(&self) -> bool {
+        !self.solar_irradiance.is_empty()
+    }
+
+    /// Rayleigh scattering optical depths of g point `g` (shortwave models):
+    /// `tau[k]` = Δp_k/(g M) k_R.
+    pub fn rayleigh_optical_depths_at(
+        &self,
+        g: usize,
+        p_half: &[f64],
+        gravity: f64,
+        tau: &mut [f64],
+    ) {
+        assert!(self.is_shortwave(), "not a shortwave model");
+        assert_eq!(p_half.len(), tau.len() + 1);
+        for (k, t) in tau.iter_mut().enumerate() {
+            *t = (p_half[k + 1] - p_half[k]) / (gravity * MOLAR_MASS_AIR) * self.rayleigh[g];
+        }
     }
 
     /// Number of g points.
@@ -427,23 +483,8 @@ impl LongwaveOptics for CkdLongwave {
         b_layer: &mut [f64],
         b_half: &mut [f64],
     ) -> f64 {
-        let nk = col.t_layer.len();
         let m = self.model;
-        let r = MOLAR_MASS_AIR / molar_mass_h2o();
-        let x: Vec<MoleFractions> = (0..nk)
-            .map(|k| {
-                let o3 = col.gases.o3.get(k).copied().unwrap_or(0.0);
-                [
-                    col.q_vapour[k] * r,
-                    o3,
-                    col.gases.co2,
-                    col.gases.ch4,
-                    col.gases.n2o,
-                    0.0,
-                    0.0,
-                ]
-            })
-            .collect();
+        let x = column_mole_fractions(col);
         m.optical_depths_at(i, col.p_half, col.t_layer, &x, col.gravity, tau);
         let mut f = vec![0.0; m.n_g()];
         let pi = std::f64::consts::PI;
@@ -457,6 +498,70 @@ impl LongwaveOptics for CkdLongwave {
         }
         m.planck_flux(col.t_surface, &mut f);
         f[i] / pi
+    }
+}
+
+/// [`CkdModel`] (shortwave) as the shortwave optics of [`crate::column`]:
+/// gas absorption as for [`CkdLongwave`], plus Rayleigh scattering
+/// (asymmetry 0); each g point receives its share of the model's
+/// top-of-atmosphere solar flux.
+#[derive(Debug, Clone, Copy)]
+pub struct CkdShortwave {
+    /// The model.
+    pub model: &'static CkdModel,
+}
+
+impl Default for CkdShortwave {
+    fn default() -> Self {
+        Self {
+            model: CkdModel::sw_climate(),
+        }
+    }
+}
+
+/// Mole fractions of a column in [`GASES`] order (no CFCs).
+fn column_mole_fractions(col: &Column) -> Vec<MoleFractions> {
+    let r = MOLAR_MASS_AIR / molar_mass_h2o();
+    (0..col.t_layer.len())
+        .map(|k| {
+            let o3 = col.gases.o3.get(k).copied().unwrap_or(0.0);
+            [
+                col.q_vapour[k] * r,
+                o3,
+                col.gases.co2,
+                col.gases.ch4,
+                col.gases.n2o,
+                0.0,
+                0.0,
+            ]
+        })
+        .collect()
+}
+
+impl ShortwaveOptics for CkdShortwave {
+    fn n_points(&self) -> usize {
+        self.model.n_g()
+    }
+
+    fn point(
+        &self,
+        col: &Column,
+        i: usize,
+        tau: &mut [f64],
+        ssa: &mut [f64],
+        asym: &mut [f64],
+    ) -> f64 {
+        let m = self.model;
+        let x = column_mole_fractions(col);
+        m.optical_depths_at(i, col.p_half, col.t_layer, &x, col.gravity, tau);
+        m.rayleigh_optical_depths_at(i, col.p_half, col.gravity, ssa);
+        for k in 0..tau.len() {
+            let total = tau[k] + ssa[k];
+            ssa[k] = if total > 0.0 { ssa[k] / total } else { 0.0 };
+            tau[k] = total;
+            asym[k] = 0.0;
+        }
+        m.solar_irradiance[i] / m.solar_irradiance.iter().sum::<f64>()
     }
 }
 
