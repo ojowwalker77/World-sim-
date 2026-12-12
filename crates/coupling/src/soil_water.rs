@@ -290,6 +290,20 @@ pub enum TopBoundary {
     },
     /// Prescribed head at the surface, m.
     Head(f64),
+    /// Water standing on the surface to `depth` m, plus `rate` m/s more
+    /// arriving (rain; negative for evaporation from the soil once the
+    /// pond is gone). The soil takes what it can with the surface at
+    /// ψ = `depth` (the pond's weight adds to the suction), up to all that
+    /// is available, depth + rate·dt; [`WaterStep::runoff`] is then the
+    /// water still standing at the end of the step.
+    Pond {
+        /// Pond depth at the start of the step, m.
+        depth: f64,
+        /// Further supply, m/s (positive downward).
+        rate: f64,
+        /// Surface head that limits evaporation, m.
+        dry_head: f64,
+    },
 }
 
 /// Lower boundary of a soil-water column.
@@ -567,6 +581,11 @@ impl SoilWaterColumn {
         if !dt.is_finite() || dt <= 0.0 {
             return Err(SoilWaterError::Invalid("dt must be > 0"));
         }
+        if let TopBoundary::Pond { depth, .. } = top {
+            if depth.is_nan() || depth < 0.0 {
+                return Err(SoilWaterError::Invalid("pond depth must be >= 0"));
+            }
+        }
         self.face_water.iter_mut().for_each(|w| *w = 0.0);
         let saved = self.face_water.clone();
         let out = self.advance(dt, top, bottom, sink, 0);
@@ -588,21 +607,34 @@ impl SoilWaterColumn {
             Some(out) => Ok(out),
             None if depth < self.max_halvings => {
                 let saved = self.psi.clone();
+                let saved_faces = self.face_water.clone();
                 let a = self.advance(0.5 * dt, top, bottom, sink, depth + 1);
+                // What still stands on a pond after the first half is the
+                // pond of the second.
+                let second = |a: &WaterStep| match top {
+                    TopBoundary::Pond { rate, dry_head, .. } => TopBoundary::Pond {
+                        depth: a.runoff,
+                        rate,
+                        dry_head,
+                    },
+                    other => other,
+                };
                 let b = a.and_then(|a| {
-                    self.advance(0.5 * dt, top, bottom, sink, depth + 1)
+                    self.advance(0.5 * dt, second(&a), bottom, sink, depth + 1)
                         .map(|b| (a, b))
                 });
+                let pond = matches!(top, TopBoundary::Pond { .. });
                 match b {
                     Ok((a, b)) => Ok(WaterStep {
                         infiltration: a.infiltration + b.infiltration,
-                        runoff: a.runoff + b.runoff,
+                        runoff: if pond { b.runoff } else { a.runoff + b.runoff },
                         unmet_demand: a.unmet_demand + b.unmet_demand,
                         drainage: a.drainage + b.drainage,
                         extracted: a.extracted + b.extracted,
                     }),
                     Err(e) => {
                         self.psi = saved;
+                        self.face_water = saved_faces;
                         Err(e)
                     }
                 }
@@ -622,9 +654,18 @@ impl SoilWaterColumn {
     ) -> Option<WaterStep> {
         let (top_used, runoff, unmet) = match top {
             TopBoundary::Head(h) => (Top::Head(h), 0.0, 0.0),
-            TopBoundary::Supply { rate, dry_head } => {
+            TopBoundary::Supply { .. } | TopBoundary::Pond { .. } => {
+                let (rate, pond, dry_head) = match top {
+                    TopBoundary::Pond {
+                        depth,
+                        rate,
+                        dry_head,
+                    } => (rate + depth / dt, depth, dry_head),
+                    TopBoundary::Supply { rate, dry_head } => (rate, 0.0, dry_head),
+                    TopBoundary::Head(_) => unreachable!(),
+                };
                 // Limiting head: ponding for supply, dry surface for demand.
-                let limit = if rate > 0.0 { 0.0 } else { dry_head };
+                let limit = if rate > 0.0 { pond } else { dry_head };
                 if rate == 0.0 {
                     (Top::Flux(0.0), 0.0, 0.0)
                 } else {

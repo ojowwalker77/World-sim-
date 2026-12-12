@@ -362,3 +362,62 @@ fn hydraulic_function_derivatives_match_differences() {
         }
     }
 }
+
+#[test]
+fn ponded_flow_through_saturated_column_follows_darcy() {
+    let (ks, len, h) = (1e-6, 1.0, 0.05);
+    let mut col = SoilWaterColumn::uniform(GARDNER, len, 40, 0.0).unwrap();
+    let dt = 3600.0;
+    let mut last = ZERO;
+    for _ in 0..200 {
+        last = col
+            .step(
+                dt,
+                TopBoundary::Pond {
+                    depth: h,
+                    rate: 0.0,
+                    dry_head: -100.0,
+                },
+                BottomBoundary::Head(0.0),
+                &[],
+            )
+            .unwrap();
+        assert!((last.infiltration + last.runoff - h).abs() < 1e-15);
+    }
+    let q = last.infiltration / dt;
+    let exact = ks * (1.0 + h / len);
+    eprintln!("ponded flux {q:.12e} vs Darcy {exact:.12e}");
+    assert!(((q - exact) / exact).abs() < 1e-10);
+}
+
+#[test]
+fn pond_balance_holds_through_step_halving() {
+    let loam: Retention = SoilTexture::new(40.0, 20.0, 0.0).hydraulics(0.0).into();
+    let mut col = SoilWaterColumn::uniform(loam, 1.0, 20, -3.0).unwrap();
+    // Long steps on dry loam (the solver may halve them); a shallow and a
+    // deep pond.
+    for (depth, rate) in [(0.002, 0.0), (0.2, 5e-6)] {
+        let s0 = col.storage();
+        let dt = 6.0 * 3600.0;
+        let out = col
+            .step(
+                dt,
+                TopBoundary::Pond {
+                    depth,
+                    rate,
+                    dry_head: -1000.0,
+                },
+                BottomBoundary::FreeDrainage,
+                &[],
+            )
+            .unwrap();
+        eprintln!(
+            "pond {depth} m + {rate} m/s: infiltrated {:.5} m, left {:.5} m",
+            out.infiltration, out.runoff
+        );
+        assert!((out.infiltration + out.runoff - depth - rate * dt).abs() < 1e-15);
+        assert!(out.runoff >= 0.0);
+        let imbalance = col.storage() - s0 - (out.infiltration - out.drainage);
+        assert!(imbalance.abs() < 1e-12);
+    }
+}
