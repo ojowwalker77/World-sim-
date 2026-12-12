@@ -80,6 +80,11 @@ dv/dt = v₀′ + v₁′ θ³   (θ > 0)
 Sublimation takes mass from the top at its own enthalpy; deposition adds
 ice at the skin temperature.
 
+On sea ice (`SeaIceSlab::snow`) the snow layers are stacked on the ice
+cells in one implicit column with the ice base at the sea's freezing
+point; the light through the snow heats the top ice cell and the runoff
+drains to the slab (`sea-ice.md`).
+
 ## Sources
 - V. Vionnet, E. Brun, S. Morin et al., "The detailed snowpack scheme
   Crocus and its implementation in SURFEX v7.2", Geosci. Model Dev. 5,
@@ -166,3 +171,4 @@ Tolerances fixed before the tests were run.
 - Snow lighter than 1 g m⁻² is handed to the ground as runoff with its
   enthalpy.
 - The ground water total is a running ledger until soil water is modelled.
+- On sea ice, no flooding and snow-ice formation (see `sea-ice.md`).

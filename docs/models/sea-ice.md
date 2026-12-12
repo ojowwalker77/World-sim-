@@ -49,9 +49,15 @@ slab exactly at h_f(S_A′) with S_A′ = salt/(M ∓ m), so the slab's salinity
 rises as ice forms and falls as it melts.
 
 Liquid water inside the ice drains to the slab each step with its
-enthalpy (no melt ponds, no refreezing in the ice). Rain and snow go to
-the slab (snow melting with L_f there); evaporation and sublimation leave
-the slab. Every transfer of mass carries its own specific enthalpy.
+enthalpy (no melt ponds, no refreezing in the ice). Snow falling on ice
+builds a snowpack (`snow.md`) whose layers are solved in the same implicit
+column on top of the ice cells; the short-wave that passes through the
+snow heats the top ice cell, rain on snow joins the pack, and the pack's
+runoff drains to the slab. When the ice melts away the snow on it goes to
+the slab. Rain on bare ice and precipitation on open water go to the slab
+(snow melting with L_f there); evaporation the snow cannot supply, and
+evaporation from bare ice or water, leave the slab. Every transfer of mass
+carries its own specific enthalpy.
 
 ## Sources
 - Enthalpy method in mass coordinates: `stefan-melting.md` (Voller &
@@ -106,7 +112,9 @@ Tolerances fixed before the comparison runs.
 | Test | Reference | Tolerance | Status |
 | --- | --- | --- | --- |
 | Ice grown on water at its melting point from a surface held at −20 °C, k = 2.2 W m⁻¹ K⁻¹, 20 days | Neumann (Stefan) solution, c_p of ice at the mean temperature | ice mass 1 % | pass (+0.026 %) |
-| Two-year seasonal cycle, 30 m slab at 34 g/kg, ice forms (frazil) and melts out | exact budgets | salt bit for bit; water 1e-9; skin balance vs measured storage 1e-6 W m⁻² | pass (3.7e-9 W m⁻²); 2.0 m winter ice, 113 ice-free days in year 2 |
+| Two-year seasonal cycle, 30 m slab at 34 g/kg, ice forms (frazil) and melts out | exact budgets | salt bit for bit; water 1e-9; skin balance vs measured storage 1e-6 W m⁻² | pass (4.5e-9 W m⁻² with snow falling as rain: 1.93 m winter ice, 117 ice-free days in year 2; 2.0e-9 W m⁻² with snow cover: 0.32 m ice under up to 0.68 m of snow, 126 ice-free days) |
+| Same cycle with the snow as snow vs as rain | snow insulates: less winter ice | snowy < bare | pass (0.32 m vs 1.93 m) |
+| 1.8 t m⁻² of ice under 90 kg m⁻² of snow, surface held at −30 °C, 60 days | base growth ṁ (h_f − h_Ih(T_b)) = ΔT / (Σ D/k_Sturm + Σ D/k_ice) | 1e-3 relative (quasi-steady: the ice keeps thickening) | pass (8.8558 vs 8.8584 W m⁻², 2.9e-4) |
 | Slab under ice | at the TEOS-10 freezing point | 1e-6 K | pass |
 
 ## Known limitations
@@ -115,8 +123,12 @@ Tolerances fixed before the comparison runs.
   the seawater Gibbs function, below about −7 °C, so saline ice needs a
   brine model beyond TEOS-10 first. Fresh ice slightly overestimates
   conductivity and latent heat near the melting point.
-- No snow cover, melt ponds, shortwave penetration into the ice, leads or
-  partial ice cover (a column is all ice or all water), or ice motion.
+- No melt ponds, shortwave penetration into bare ice, leads or partial ice
+  cover (a column is all ice or all water), or ice motion.
+- No flooding of snow-loaded ice: when the snow weighs more than the ice's
+  freeboard can carry, sea water should soak the base of the snow and
+  freeze into snow-ice. It does not, so heavy snow on thin ice (as in the
+  snowy seasonal test) over-insulates.
 - The slab under ice is at its freezing point (fast ice–ocean exchange);
   there is no turbulent ocean–ice heat-transfer coefficient.
 - First order in time.

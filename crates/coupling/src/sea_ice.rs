@@ -44,7 +44,10 @@
 //! consolidates into the first ice cell.
 //!
 //! Liquid water in the ice (surface melt) drains to the slab each step (no
-//! melt ponds), and precipitation goes to the slab (no snow cover). Mass
+//! melt ponds). Snow falling on ice builds a [`SnowPack`] whose layers are
+//! solved stacked on the ice cells (the light through it heats the top
+//! ice cell) and whose runoff drains to the slab; rain on bare ice and
+//! precipitation on open water go to the slab. Mass
 //! moves between ice and slab with its own specific enthalpy, so every
 //! transfer conserves energy exactly.
 //!
@@ -70,6 +73,7 @@ use worldsim_units::si::{
 };
 
 use crate::enthalpy_column::{self, cell_state, BottomFlux, CellState};
+use crate::snow::{AirState, SnowBegin, SnowPack};
 use crate::surface::{
     latent_heat, latent_heat_fusion_triple_point, saturation_humidity,
     seawater_saturation_humidity, SurfaceError, SurfaceExchange, SurfaceForcing, SurfaceView,
@@ -147,6 +151,8 @@ pub struct SeaIceSlab {
     pub q_flux: f64,
     /// Conductivity model.
     pub conductivity: IceConductivity,
+    /// Snow lying on the ice.
+    pub snow: SnowPack,
 }
 
 impl SeaIceSlab {
@@ -169,6 +175,7 @@ impl SeaIceSlab {
             emissivity: 0.97,
             q_flux: 0.0,
             conductivity: IceConductivity::Physical,
+            snow: SnowPack::new(),
         })
     }
 
@@ -226,12 +233,14 @@ impl SeaIceSlab {
     /// Water mass of ice and slab together, kg m⁻² (salt included in the
     /// slab's mass).
     pub fn total_mass(&self) -> f64 {
-        self.slab_mass + self.ice_mass()
+        self.slab_mass + self.ice_mass() + self.snow.mass()
     }
 
     /// Enthalpy of ice and slab, J m⁻² (the conserved heat content).
     pub fn enthalpy(&self) -> f64 {
-        self.slab_enthalpy + self.cells.iter().map(|c| c.enthalpy).sum::<f64>()
+        self.slab_enthalpy
+            + self.cells.iter().map(|c| c.enthalpy).sum::<f64>()
+            + self.snow.enthalpy()
     }
 
     /// Ice thickness, m.
@@ -279,6 +288,16 @@ impl SeaIceSlab {
 
     /// What the atmosphere needs before its step, under air at `p` Pa.
     pub fn view(&self, p: f64) -> Result<SurfaceView, SurfaceError> {
+        if let Some(albedo) = self.snow.albedo() {
+            let (q, dq) = self.snow.surface_humidity(p);
+            return Ok(SurfaceView {
+                t_skin: self.snow.t_skin(),
+                q_surface: q,
+                dqs_dts: dq,
+                albedo,
+                emissivity: self.snow.emissivity,
+            });
+        }
         if self.ice_covered() {
             let (q, dq) = saturation_humidity(self.t_skin, p);
             Ok(SurfaceView {
@@ -328,6 +347,9 @@ impl SeaIceSlab {
         let de_dts = f.devaporation_dqs * view.dqs_dts;
         let e0 = self.enthalpy();
         let m0 = self.total_mass();
+        if self.ice_covered() && (!self.snow.is_empty() || f.snow > 0.0) {
+            return self.step_snow(dt, f, e0, m0);
+        }
         // Fresh water: rain and snow join the slab, evaporation leaves it,
         // each at the slab's specific enthalpy; snow melts first.
         let melt = latent_heat_fusion_triple_point() * f.snow;
@@ -392,42 +414,123 @@ impl SeaIceSlab {
     /// temperature; updates cell enthalpies and moves the base heat into
     /// the base mass balance.
     fn conduct(&mut self, dt: f64, skin: &dyn Fn(f64) -> (f64, f64)) -> Result<f64, SurfaceError> {
+        Ok(self.conduct_stack(dt, skin, None)?.0)
+    }
+
+    /// Implicit conduction through snow (if `snow` is given: its layers
+    /// stacked on the ice, its transmitted short-wave heating the top ice
+    /// cell) and ice. Returns the skin temperature and the snow layers'
+    /// new specific enthalpies; updates the ice cells and the base heat.
+    fn conduct_stack(
+        &mut self,
+        dt: f64,
+        skin: &dyn Fn(f64) -> (f64, f64),
+        snow: Option<&SnowBegin>,
+    ) -> Result<(f64, Vec<f64>), SurfaceError> {
         let n = self.cells.len();
         let sa = self.absolute_salinity();
         let t_b = freezing_temperature_si(sa, P0)?;
         let t_melt = freezing_temperature_si(0.0, P0)?;
+        let (mut mass, mut old, mut half, mut source) = match snow {
+            Some(b) => (
+                b.mass.clone(),
+                b.old.clone(),
+                b.half.clone(),
+                b.source.clone(),
+            ),
+            None => (Vec::new(), Vec::new(), Vec::new(), Vec::new()),
+        };
+        let ns = mass.len();
         // Conductances frozen at the start of the step: half-cell
         // resistance ½Δx/k with the cell thickness Δx = μ/ρ.
-        let mut half = Vec::with_capacity(n);
         for c in &self.cells {
             let s = cell_state(c.enthalpy / c.mass)?;
             let (k, rho) = self.cell_transport(&s)?;
             half.push(0.5 * c.mass / (rho * k));
+            mass.push(c.mass);
+            old.push(c.enthalpy / c.mass);
+            source.push(0.0);
         }
-        let g_bot = 1.0 / half[n - 1];
-        let mass: Vec<f64> = self.cells.iter().map(|c| c.mass).collect();
-        let old: Vec<f64> = self.cells.iter().map(|c| c.enthalpy / c.mass).collect();
+        if let Some(b) = snow {
+            source[ns] += b.through;
+        }
+        let g_bot = 1.0 / half[ns + n - 1];
+        let ts_start = snow.map_or(self.t_skin, |b| b.ts0);
         let sol = enthalpy_column::solve(
             &mass,
             &old,
             &half,
-            &vec![0.0; n],
+            &source,
             dt,
             skin,
-            self.t_skin,
+            ts_start,
             t_melt,
             BottomFlux {
                 g: g_bot,
                 c: -g_bot * t_b,
             },
         )?;
-        for (c, h) in self.cells.iter_mut().zip(&sol.h) {
+        for (c, h) in self.cells.iter_mut().zip(&sol.h[ns..]) {
             c.enthalpy = c.mass * h;
         }
         // The base supplies the heat conducted up into the ice: freezing
         // slab water releases it.
         self.base_heat = -sol.bottom_flux * dt;
-        Ok(sol.t_skin)
+        Ok((sol.t_skin, sol.h[..ns].to_vec()))
+    }
+
+    /// A step of snow-covered ice: precipitation joins the snow, which is
+    /// solved stacked on the ice; its runoff drains to the slab.
+    fn step_snow(
+        &mut self,
+        dt: f64,
+        f: &SurfaceForcing,
+        e0: f64,
+        m0: f64,
+    ) -> Result<SurfaceExchange, SurfaceError> {
+        if self.snow.is_empty() {
+            self.snow.set_t_skin(self.t_skin);
+        }
+        let air = AirState {
+            temperature: f.air_temperature,
+            wind_speed: f.wind_speed,
+        };
+        let b = self.snow.begin(dt, f, air)?;
+        let skin = |ts: f64| b.skin(f, ts);
+        let (ts, h_snow) = self.conduct_stack(dt, &skin, Some(&b))?;
+        let through = b.through;
+        // Diagnostics only: the light reaching the ice and the top ice
+        // cell's temperature.
+        let t_top_ice = cell_state(self.cells[0].enthalpy / self.cells[0].mass)?.t;
+        let out = self
+            .snow
+            .finish(dt, f, b, &h_snow, ts, through, t_top_ice)?;
+        let h_slab = self.slab_enthalpy / self.slab_mass;
+        // Runoff and any evaporation the snow could not supply go to and
+        // come from the slab.
+        self.slab_mass += out.runoff - out.unmet_evaporation;
+        self.slab_enthalpy += out.runoff_enthalpy - out.unmet_evaporation * h_slab;
+        self.slab_enthalpy += dt * self.q_flux;
+        let carried = out.carried + out.runoff_enthalpy - out.unmet_evaporation * h_slab;
+        self.t_skin = ts;
+        self.exchange_with_slab()?;
+        if self.cells.is_empty() {
+            self.t_skin = self.slab_temperature()?;
+        }
+        let storage = (self.enthalpy() - e0 - carried) / dt - self.q_flux;
+        let fresh = dt * (f.rain + f.snow - out.evaporation);
+        debug_assert!((self.total_mass() - m0 - fresh).abs() <= 1e-9 * m0.max(1.0));
+        Ok(SurfaceExchange {
+            t_skin: ts,
+            sensible: out.sensible,
+            evaporation: out.evaporation,
+            latent: out.latent,
+            longwave_up: out.longwave_up,
+            shortwave_absorbed: out.shortwave_absorbed,
+            snowmelt: 0.0,
+            storage,
+            correction: [out.sensible - f.sensible, out.evaporation - f.evaporation],
+        })
     }
 
     /// Freezing enthalpy of the slab's water if it held `mass` kg m⁻² with
@@ -485,6 +588,12 @@ impl SeaIceSlab {
             }
         }
         self.tidy_cells();
+        if self.cells.is_empty() && !self.snow.is_empty() {
+            // The ice is gone: the snow on it falls into the slab.
+            self.slab_mass += self.snow.mass();
+            self.slab_enthalpy += self.snow.enthalpy();
+            self.snow.clear();
+        }
         Ok(())
     }
 

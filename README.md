@@ -314,7 +314,8 @@ the water the ocean loses equals the water the atmosphere gains to
 
 **M7g Snow** (`worldsim-coupling::snow`)
 
-A layered snowpack on land, solved with the soil underneath: new snow whose
+A layered snowpack on land and on sea ice, solved together with the soil
+or ice underneath: new snow whose
 density depends on air temperature and wind (Crocus), conduction through
 snow from Sturm et al. (1997), melt and refreezing from the IAPWS water–ice
 equilibrium, liquid water held in the pores and draining as runoff,

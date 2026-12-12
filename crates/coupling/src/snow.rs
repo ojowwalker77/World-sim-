@@ -221,6 +221,38 @@ pub struct SnowStep {
     pub carried: f64,
 }
 
+/// A snow step set up for the conduction solve.
+#[derive(Debug, Clone)]
+pub(crate) struct SnowBegin {
+    pub mass: Vec<f64>,
+    pub old: Vec<f64>,
+    pub half: Vec<f64>,
+    pub source: Vec<f64>,
+    /// Short-wave passing the bottom of the pack, W m⁻².
+    pub through: f64,
+    sw_absorbed: f64,
+    carried: f64,
+    ice_before: Vec<f64>,
+    pub ts0: f64,
+    lat: f64,
+    de_dts: f64,
+    eps: f64,
+}
+
+impl SnowBegin {
+    /// Net flux into the skin at `ts` (no short-wave: it is absorbed in
+    /// the layers) and its derivative.
+    pub(crate) fn skin(&self, f: &SurfaceForcing, ts: f64) -> (f64, f64) {
+        let sigma = exact::stefan_boltzmann();
+        let dts = ts - self.ts0;
+        let r = self.eps * (f.longwave_down - sigma * ts.powi(4))
+            - (f.sensible + f.dsensible_dts * dts)
+            - self.lat * (f.evaporation + self.de_dts * dts);
+        let dr = -4.0 * self.eps * sigma * ts.powi(3) - f.dsensible_dts - self.lat * self.de_dts;
+        (r, dr)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Layer {
     mass: f64,
@@ -311,6 +343,11 @@ impl SnowPack {
         s.layer_mass = mu;
         s.t_skin = t(0.0);
         Ok(s)
+    }
+
+    /// Removes all snow (the caller takes its mass and enthalpy).
+    pub fn clear(&mut self) {
+        self.layers.clear();
     }
 
     /// Whether there is any snow.
@@ -487,50 +524,17 @@ impl SnowPack {
         ground: Substrate,
     ) -> Result<SnowStep, SurfaceError> {
         let t_m = melting_point()?;
-        let mut carried = 0.0;
-        carried += self.add_snowfall(
-            dt * f.snow,
-            air.temperature,
-            fresh_snow_density(air.temperature, air.wind_speed),
-        )?;
-        carried += self.add_rain(dt * f.rain, air.temperature)?;
-        assert!(!self.layers.is_empty(), "snow step without snow");
-
-        // Short-wave, absorbed through the pack with the layers as they
-        // stand at the start of the step.
-        let (mut source, through) = self.shortwave_profile(f.shortwave_down);
-        let sw_absorbed: f64 = source.iter().sum::<f64>() + through;
-
-        // Skin balance (no short-wave: it is absorbed in the layers).
-        let sigma = exact::stefan_boltzmann();
-        let eps = self.emissivity;
-        let ts0 = self.t_skin;
-        let lat = latent_heat(ts0);
-        let (_, dqs) = saturation_humidity(ts0, f.pressure);
-        let de_dts = f.devaporation_dqs * dqs;
-        let skin = |ts: f64| {
-            let dts = ts - ts0;
-            let r = eps * (f.longwave_down - sigma * ts.powi(4))
-                - (f.sensible + f.dsensible_dts * dts)
-                - lat * (f.evaporation + de_dts * dts);
-            let dr = -4.0 * eps * sigma * ts.powi(3) - f.dsensible_dts - lat * de_dts;
-            (r, dr)
-        };
-
-        let n = self.layers.len();
-        let half: Vec<f64> = self
-            .layers
-            .iter()
-            .map(|l| 0.5 * l.thickness / self.layer_conductivity(l))
-            .collect();
-        let g_h = 1.0 / half[n - 1];
+        let b = self.begin(dt, f, air)?;
+        let n = b.mass.len();
+        let mut source = b.source.clone();
+        let g_h = 1.0 / b.half[n - 1];
         // Bottom: heat leaving the bottom layer, affine in its temperature,
         // with the transmitted short-wave delivered at the interface.
         let bottom = match ground {
             Substrate::Insulated => {
                 // Nothing goes down: the transmitted light heats the bottom
                 // layer.
-                source[n - 1] += through;
+                source[n - 1] += b.through;
                 BottomFlux { g: 0.0, c: 0.0 }
             }
             Substrate::Temperature(tg) => BottomFlux {
@@ -539,32 +543,95 @@ impl SnowPack {
             },
             Substrate::Affine { g0, g1 } => BottomFlux {
                 g: g_h * g1 / (g_h + g1),
-                c: g_h * (g0 - through) / (g_h + g1),
+                c: g_h * (g0 - b.through) / (g_h + g1),
             },
         };
-        let mass: Vec<f64> = self.layers.iter().map(|l| l.mass).collect();
-        let old: Vec<f64> = self.layers.iter().map(|l| l.enthalpy / l.mass).collect();
-        let ice_before: Vec<f64> = self
-            .layers
-            .iter()
-            .map(|l| Ok(Self::layer_state(l)?.ice_mass))
-            .collect::<Result<_, SurfaceError>>()?;
-        let sol = enthalpy_column::solve(&mass, &old, &half, &source, dt, &skin, ts0, t_m, bottom)?;
-        for (l, h) in self.layers.iter_mut().zip(&sol.h) {
-            l.enthalpy = l.mass * h;
-        }
+        let skin = |ts: f64| b.skin(f, ts);
+        let sol = enthalpy_column::solve(
+            &b.mass, &b.old, &b.half, &source, dt, &skin, b.ts0, t_m, bottom,
+        )?;
         let t_bottom = cell_state(sol.h[n - 1])?.t;
         let (t_i, into_ground) = match ground {
             Substrate::Insulated => (t_bottom, 0.0),
-            Substrate::Temperature(tg) => (tg, sol.bottom_flux + through),
+            Substrate::Temperature(tg) => (tg, sol.bottom_flux + b.through),
             Substrate::Affine { g0, g1 } => {
-                let ti = (g_h * t_bottom + through - g0) / (g_h + g1);
+                let ti = (g_h * t_bottom + b.through - g0) / (g_h + g1);
                 (ti, g0 + g1 * ti)
             }
         };
+        self.finish(dt, f, b, &sol.h, sol.t_skin, into_ground, t_i)
+    }
+
+    /// First half of a step: precipitation joins the pack, short-wave is
+    /// absorbed through it, and the conduction problem is set up (for the
+    /// caller to solve, alone or stacked on another column).
+    pub(crate) fn begin(
+        &mut self,
+        dt: f64,
+        f: &SurfaceForcing,
+        air: AirState,
+    ) -> Result<SnowBegin, SurfaceError> {
+        let mut carried = 0.0;
+        carried += self.add_snowfall(
+            dt * f.snow,
+            air.temperature,
+            fresh_snow_density(air.temperature, air.wind_speed),
+        )?;
+        carried += self.add_rain(dt * f.rain, air.temperature)?;
+        assert!(!self.layers.is_empty(), "snow step without snow");
+        // Short-wave, absorbed through the pack with the layers as they
+        // stand at the start of the step.
+        let (source, through) = self.shortwave_profile(f.shortwave_down);
+        let sw_absorbed: f64 = source.iter().sum::<f64>() + through;
+        let ts0 = self.t_skin;
+        let (_, dqs) = saturation_humidity(ts0, f.pressure);
+        Ok(SnowBegin {
+            mass: self.layers.iter().map(|l| l.mass).collect(),
+            old: self.layers.iter().map(|l| l.enthalpy / l.mass).collect(),
+            half: self
+                .layers
+                .iter()
+                .map(|l| 0.5 * l.thickness / self.layer_conductivity(l))
+                .collect(),
+            source,
+            through,
+            sw_absorbed,
+            carried,
+            ice_before: self
+                .layers
+                .iter()
+                .map(|l| Ok(Self::layer_state(l)?.ice_mass))
+                .collect::<Result<_, SurfaceError>>()?,
+            ts0,
+            lat: latent_heat(ts0),
+            de_dts: f.devaporation_dqs * dqs,
+            eps: self.emissivity,
+        })
+    }
+
+    /// Second half of a step: the layers take their new specific
+    /// enthalpies `h` and the skin `ts`; then vapour exchange, drainage,
+    /// settling, grain growth and layer tidying.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn finish(
+        &mut self,
+        dt: f64,
+        f: &SurfaceForcing,
+        b: SnowBegin,
+        h_new: &[f64],
+        ts: f64,
+        into_ground: f64,
+        t_i: f64,
+    ) -> Result<SnowStep, SurfaceError> {
+        let t_m = melting_point()?;
+        let sigma = exact::stefan_boltzmann();
+        let mut carried = b.carried;
+        for (l, h) in self.layers.iter_mut().zip(h_new) {
+            l.enthalpy = l.mass * h;
+        }
         // Melting removes the ice matrix: a layer that lost ice shrinks in
         // proportion (refreezing water fills pores: no change).
-        for (l, ib) in self.layers.iter_mut().zip(&ice_before) {
+        for (l, ib) in self.layers.iter_mut().zip(&b.ice_before) {
             let s = Self::layer_state(l)?;
             if s.ice_mass < *ib && *ib > 0.0 {
                 l.thickness *= s.ice_mass / ib;
@@ -574,12 +641,10 @@ impl SnowPack {
                 .thickness
                 .max(s.ice_mass / s.rho_i + s.liquid_mass / s.rho_w);
         }
-
-        let ts = sol.t_skin;
         self.t_skin = ts;
-        let dts = ts - ts0;
+        let dts = ts - b.ts0;
         let h = f.sensible + f.dsensible_dts * dts;
-        let e = f.evaporation + de_dts * dts;
+        let e = f.evaporation + b.de_dts * dts;
 
         // Water vapour: sublimation takes mass from the top at its own
         // enthalpy; deposition adds ice at the skin temperature.
@@ -609,7 +674,7 @@ impl SnowPack {
             carried += hd;
         }
 
-        let (runoff, runoff_enthalpy) = self.percolate()?;
+        let (mut runoff, mut runoff_enthalpy) = self.percolate()?;
         carried -= runoff_enthalpy;
         if self.compaction {
             self.compact(dt)?;
@@ -618,7 +683,6 @@ impl SnowPack {
             self.grow_grains(dt)?;
         }
         self.tidy();
-        let (mut runoff, mut runoff_enthalpy) = (runoff, runoff_enthalpy);
         if !self.layers.is_empty() && self.mass() < MIN_PACK {
             let (m, en) = (self.mass(), self.enthalpy());
             runoff += m;
@@ -631,9 +695,9 @@ impl SnowPack {
             t_skin: ts,
             sensible: h,
             evaporation: e,
-            latent: lat * e,
-            longwave_up: eps * sigma * ts.powi(4) + (1.0 - eps) * f.longwave_down,
-            shortwave_absorbed: sw_absorbed,
+            latent: b.lat * e,
+            longwave_up: b.eps * sigma * ts.powi(4) + (1.0 - b.eps) * f.longwave_down,
+            shortwave_absorbed: b.sw_absorbed,
             into_ground,
             interface_temperature: t_i,
             runoff,
