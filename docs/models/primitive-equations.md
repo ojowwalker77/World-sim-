@@ -109,6 +109,15 @@ mean of the solar zenith angle over [t, t + averaging] from the Julian
 date of model time zero. Its heating dT/dt = (g/c_p,m)∂F_net/∂p deposits
 exactly the net flux absorbed between the top and the surface.
 
+## Clouds
+With `Moisture::water_vapour().with_clouds(WarmRain::default())` the
+model carries cloud liquid water q_c (advected like q). After each step
+the Kessler / Klemp–Wilhelmson warm-rain microphysics of
+`worldsim_fluids::clouds` runs in every column: condensation into cloud,
+autoconversion, accretion, rain evaporation, deposition to snow and
+melting (model card `docs/models/clouds.md`). Without it, condensate
+rains out at once as before.
+
 ## Parameters
 None tuned. Test values (JW06): a = 6.371229 × 10⁶ m, Ω = 7.29212 × 10⁻⁵ s⁻¹,
 g = 9.80616 m s⁻², R = 287.0, c_p = 1004.5 J kg⁻¹ K⁻¹, p₀ = 10⁵ Pa.
@@ -152,8 +161,8 @@ comparing the day-9 baroclinic wave with JW06's T85–T340 reference runs
 needs higher resolution than CI allows and is left as an offline check.
 
 ## Known limitations
-- Moisture is vapour only: no cloud water or ice, no re-evaporation of
-  falling rain, no convection scheme (at T21–T85 convection is sub-grid,
+- Cloud water and warm rain are optional (`clouds.md`); there is no
+  ice microphysics or cloud fraction, and no convection scheme (at T21–T85 convection is sub-grid,
   so moist runs need one before they are realistic in the tropics).
   Rain leaves without reducing p_s (the mass sink, about 0.25 % of p_s per
   25 mm, is ignored, as in most hydrostatic models). Spectral truncation

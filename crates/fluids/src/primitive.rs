@@ -30,6 +30,7 @@
 //!
 //! Model card: `docs/models/primitive-equations.md`.
 
+use crate::clouds::{MicrophysicsColumn, WarmRain};
 use crate::sphere::{Planet, SphericalHarmonics};
 use rayon::prelude::*;
 use rustfft::num_complex::Complex;
@@ -75,8 +76,12 @@ pub struct Moisture {
     pub epsilon: f64,
     /// Isobaric heat capacity of water vapour c_p,vap, J kg⁻¹ K⁻¹.
     pub cp_vapour: f64,
-    /// Whether supersaturation condenses and rains out after each step.
+    /// Whether supersaturation condenses after each step.
     pub condensation: bool,
+    /// Cloud microphysics: with it, condensate stays as prognostic cloud
+    /// water and precipitates through [`WarmRain`]; without it, condensate
+    /// rains out at once.
+    pub clouds: Option<WarmRain>,
 }
 
 impl Moisture {
@@ -95,6 +100,17 @@ impl Moisture {
             epsilon: humid_air::molar_mass_ratio(),
             cp_vapour: cp.value,
             condensation: true,
+            clouds: None,
+        }
+    }
+
+    /// The same vapour with prognostic cloud water and warm-rain
+    /// microphysics (condensation on).
+    pub fn with_clouds(self, microphysics: WarmRain) -> Self {
+        Self {
+            condensation: true,
+            clouds: Some(microphysics),
+            ..self
         }
     }
 
@@ -357,6 +373,8 @@ struct State {
     temp: Vec<Vec<C64>>,
     /// Specific humidity per level; empty for dry air.
     q: Vec<Vec<C64>>,
+    /// Cloud liquid water per level; empty without clouds.
+    cloud: Vec<Vec<C64>>,
     lnps: Vec<C64>,
 }
 
@@ -369,6 +387,7 @@ impl State {
             delta: g(&self.delta, &k.delta),
             temp: g(&self.temp, &k.temp),
             q: g(&self.q, &k.q),
+            cloud: g(&self.cloud, &k.cloud),
             lnps: f(&self.lnps, &k.lnps),
         }
     }
@@ -387,6 +406,8 @@ pub struct LevelGrid {
     pub vorticity: Vec<f64>,
     /// Specific humidity q, kg kg⁻¹ (zero for dry air).
     pub humidity: Vec<f64>,
+    /// Cloud liquid water q_c, kg kg⁻¹ (zero without clouds).
+    pub cloud_water: Vec<f64>,
 }
 
 /// Global hydrostatic dynamical core in σ coordinates.
@@ -420,6 +441,9 @@ pub struct PrimitiveEquations {
     rain: Vec<f64>,
     /// Change of total energy by condensation so far, J.
     latent: f64,
+    /// Water (kg) and energy (J) added so far by the spectral truncation
+    /// of grid-point microphysics increments.
+    defect: [f64; 2],
 }
 
 impl std::fmt::Debug for dyn ColumnForcing {
@@ -471,6 +495,7 @@ impl PrimitiveEquations {
                 delta: vec![zero.clone(); k],
                 temp: vec![zero.clone(); k],
                 q: Vec::new(),
+                cloud: Vec::new(),
                 lnps: zero,
             },
             t: 0.0,
@@ -482,6 +507,7 @@ impl PrimitiveEquations {
             moisture: None,
             rain: vec![0.0; size],
             latent: 0.0,
+            defect: [0.0; 2],
         }
     }
 
@@ -528,6 +554,9 @@ impl PrimitiveEquations {
     pub fn with_moisture(mut self, moisture: Moisture) -> Self {
         let zero = vec![C64::new(0.0, 0.0); self.sht.len()];
         self.state.q = vec![zero; self.levels()];
+        if moisture.clouds.is_some() {
+            self.state.cloud = self.state.q.clone();
+        }
         self.moisture = Some(moisture);
         self
     }
@@ -837,12 +866,14 @@ impl PrimitiveEquations {
             delta: Vec<f64>,
             temp: Vec<f64>,
             q: Vec<f64>,
+            qc: Vec<f64>,
             tv: Vec<f64>,
             dd: Vec<f64>,
             vgl: Vec<f64>,
         }
         let (virt, dcp) = self.moist_factors();
         let moist = self.moisture.is_some();
+        let cloudy = !s.cloud.is_empty();
         let lv: Vec<Lv> = (0..nk)
             .into_par_iter()
             .map(|k| {
@@ -857,6 +888,11 @@ impl PrimitiveEquations {
                 } else {
                     vec![0.0; size]
                 };
+                let qc = if cloudy {
+                    sht.synthesis(&s.cloud[k])
+                } else {
+                    Vec::new()
+                };
                 let tv = (0..size).map(|i| temp[i] * (1.0 + virt * q[i])).collect();
                 let vgl: Vec<f64> = (0..size)
                     .map(|q| (u[q] * gx[q] + v[q] * gy[q]) / one_minus_mu2[q])
@@ -869,6 +905,7 @@ impl PrimitiveEquations {
                     delta,
                     temp,
                     q,
+                    qc,
                     tv,
                     dd,
                     vgl,
@@ -914,7 +951,8 @@ impl PrimitiveEquations {
                 0 => lv[j].u[q],
                 1 => lv[j].v[q],
                 2 => lv[j].temp[q],
-                _ => lv[j].q[q],
+                3 => lv[j].q[q],
+                _ => lv[j].qc[q],
             }
         };
         let vadv = |which: usize, k: usize, q: usize| -> f64 {
@@ -943,7 +981,7 @@ impl PrimitiveEquations {
         };
         let forced = forced_all.as_ref().map(|(f, _)| f);
         #[allow(clippy::type_complexity)]
-        let out: Vec<(Vec<C64>, Vec<C64>, Vec<C64>, Vec<C64>)> = (0..nk)
+        let out: Vec<(Vec<C64>, Vec<C64>, Vec<C64>, Vec<C64>, Vec<C64>)> = (0..nk)
             .into_par_iter()
             .map(|k| {
                 let l = &lv[k];
@@ -1005,19 +1043,36 @@ impl PrimitiveEquations {
                 } else {
                     Vec::new()
                 };
-                (dz, dd, dt, dq)
+                // Cloud water: advected like q, no forcing.
+                let dqc = if cloudy {
+                    let cu: Vec<f64> = (0..size).map(|q| l.u[q] * l.qc[q]).collect();
+                    let cv: Vec<f64> = (0..size).map(|q| l.v[q] * l.qc[q]).collect();
+                    let csrc: Vec<f64> = (0..size)
+                        .map(|q| l.qc[q] * l.delta[q] - vadv(4, k, q))
+                        .collect();
+                    let adv = sht.divergence_form(&cu, &cv, a);
+                    let src = sht.analysis(&csrc);
+                    src.iter().zip(&adv).map(|(x, y)| x - y).collect()
+                } else {
+                    Vec::new()
+                };
+                (dz, dd, dt, dq, dqc)
             })
             .collect();
         let mut zeta = Vec::with_capacity(nk);
         let mut delta = Vec::with_capacity(nk);
         let mut temp = Vec::with_capacity(nk);
         let mut q = Vec::new();
-        for (z, d, t, w) in out {
+        let mut cloud = Vec::new();
+        for (z, d, t, w, c) in out {
             zeta.push(z);
             delta.push(d);
             temp.push(t);
             if moist {
                 q.push(w);
+            }
+            if cloudy {
+                cloud.push(c);
             }
         }
         (
@@ -1026,6 +1081,7 @@ impl PrimitiveEquations {
                 delta,
                 temp,
                 q,
+                cloud,
                 lnps: sht.analysis(&dlnps),
             },
             forced_all.map(|(_, e)| e),
@@ -1077,6 +1133,10 @@ impl PrimitiveEquations {
     /// are accumulated.
     fn condense(&mut self, h: f64) {
         let m = self.moisture.expect("moist model");
+        if let Some(micro) = m.clouds {
+            self.microphysics(&micro, h);
+            return;
+        }
         let cpd = self.gas.cp;
         let ps = self.surface_pressure();
         let sigma = self.full_levels();
@@ -1143,6 +1203,150 @@ impl PrimitiveEquations {
         self.latent += self.sht.integrate(&heat) * a2;
     }
 
+    /// Cloud microphysics of every grid column after a step: the T, q and
+    /// q_c increments go into the spectral state; rain and snow at the
+    /// surface go into the exchange and the accumulated precipitation, and
+    /// the energy change into the condensation budget.
+    fn microphysics(&mut self, micro: &WarmRain, h: f64) {
+        let m = self.moisture.expect("moist model");
+        let nk = self.levels();
+        let cpd = self.gas.cp;
+        let (virt, dcp) = self.moist_factors();
+        let ps = self.surface_pressure();
+        let sigma = self.full_levels();
+        let g = self.planet.g;
+        let sht = &self.sht;
+        let st = &self.state;
+        let syn = |f: &Vec<Vec<C64>>| -> Vec<Vec<f64>> {
+            (0..nk)
+                .into_par_iter()
+                .map(|k| sht.synthesis(&f[k]))
+                .collect()
+        };
+        let (t0, q0, c0) = (syn(&st.temp), syn(&st.q), syn(&st.cloud));
+        let results: Vec<_> = (0..ps.len())
+            .into_par_iter()
+            .map(|i| {
+                let p: Vec<f64> = sigma.iter().map(|s| s * ps[i]).collect();
+                let dp: Vec<f64> = self.dsig.iter().map(|d| d * ps[i]).collect();
+                let mut t: Vec<f64> = (0..nk).map(|k| t0[k][i]).collect();
+                let mut q: Vec<f64> = (0..nk).map(|k| q0[k][i]).collect();
+                let mut c: Vec<f64> = (0..nk).map(|k| c0[k][i]).collect();
+                let out = micro.column(
+                    &MicrophysicsColumn {
+                        p: &p,
+                        dp: &dp,
+                        gravity: g,
+                        r_dry: self.gas.r,
+                        virtual_factor: virt,
+                        cp_dry: cpd,
+                        cp_vapour: m.cp_vapour,
+                        dt: h,
+                    },
+                    &mut t,
+                    &mut q,
+                    &mut c,
+                );
+                // Change of Σ c_p,m T Δp/g (the energy of mass_and_energy).
+                let mut heat = 0.0;
+                for k in 0..nk {
+                    let before = (1.0 + dcp * q0[k][i]) * t0[k][i];
+                    let after = (1.0 + dcp * q[k]) * t[k];
+                    heat += cpd * (after - before) * dp[k] / g;
+                }
+                (t, q, c, out, heat)
+            })
+            .collect();
+        let size = ps.len();
+        let mut heat = vec![0.0; size];
+        let mut inc = vec![[vec![0.0; size], vec![0.0; size], vec![0.0; size]]; nk];
+        for (i, (t, q, c, out, e)) in results.into_iter().enumerate() {
+            heat[i] = e;
+            self.rain[i] += (out.rain + out.snow) * h;
+            self.exchange[i].rain += out.rain;
+            self.exchange[i].snow += out.snow;
+            for k in 0..nk {
+                inc[k][0][i] = t[k] - t0[k][i];
+                inc[k][1][i] = q[k] - q0[k][i];
+                inc[k][2][i] = c[k] - c0[k][i];
+            }
+        }
+        let spec: Vec<[Vec<C64>; 3]> = inc
+            .par_iter()
+            .map(|[a, b, c]| [sht.analysis(a), sht.analysis(b), sht.analysis(c)])
+            .collect();
+        // What the truncation to the spectral state adds: water and
+        // c_p,m T of the truncated minus the grid-point increments.
+        let per_level: Vec<(Vec<f64>, Vec<f64>)> = (0..nk)
+            .into_par_iter()
+            .map(|k| {
+                let [a, b, c] = &spec[k];
+                let (ta, qa, ca) = (sht.synthesis(a), sht.synthesis(b), sht.synthesis(c));
+                let [dt, dq, dc] = &inc[k];
+                let mut w = vec![0.0; size];
+                let mut e = vec![0.0; size];
+                for i in 0..size {
+                    let m = ps[i] * self.dsig[k] / g;
+                    w[i] = (qa[i] + ca[i] - dq[i] - dc[i]) * m;
+                    let spectral = (1.0 + dcp * (q0[k][i] + qa[i])) * (t0[k][i] + ta[i]);
+                    let grid = (1.0 + dcp * (q0[k][i] + dq[i])) * (t0[k][i] + dt[i]);
+                    e[i] = cpd * (spectral - grid) * m;
+                }
+                (w, e)
+            })
+            .collect();
+        let (mut dw, mut de) = (vec![0.0; size], vec![0.0; size]);
+        for (w, e) in &per_level {
+            for i in 0..size {
+                dw[i] += w[i];
+                de[i] += e[i];
+            }
+        }
+        let a2 = self.planet.radius * self.planet.radius;
+        self.defect[0] += sht.integrate(&dw) * a2;
+        self.defect[1] += sht.integrate(&de) * a2;
+        for (k, [a, b, c]) in spec.into_iter().enumerate() {
+            for (x, y) in self.state.temp[k].iter_mut().zip(&a) {
+                *x += y;
+            }
+            for (x, y) in self.state.q[k].iter_mut().zip(&b) {
+                *x += y;
+            }
+            for (x, y) in self.state.cloud[k].iter_mut().zip(&c) {
+                *x += y;
+            }
+        }
+        self.latent += self.sht.integrate(&heat) * a2;
+    }
+
+    /// Water (kg) and total energy (J, as in
+    /// [`PrimitiveEquations::mass_and_energy`]) added so far by truncating
+    /// the grid-point increments of the cloud microphysics to the spectral
+    /// state. The microphysics conserves water exactly on the grid; the
+    /// spectral state receives the truncated increments, so the budgets
+    /// close as vapour + cloud + precipitation − water defect = const and
+    /// ΔE = condensation energy + energy defect.
+    pub fn projection_defect(&self) -> (f64, f64) {
+        (self.defect[0], self.defect[1])
+    }
+
+    /// Total cloud liquid water ∫ Σ_k q_c,k Δσ_k p_s dA / g, kg (zero
+    /// without clouds).
+    pub fn cloud_water(&self) -> f64 {
+        if self.state.cloud.is_empty() {
+            return 0.0;
+        }
+        let ps = self.surface_pressure();
+        let mut w = vec![0.0; ps.len()];
+        for k in 0..self.levels() {
+            let c = self.sht.synthesis(&self.state.cloud[k]);
+            for i in 0..ps.len() {
+                w[i] += c[i] * ps[i] * self.dsig[k];
+            }
+        }
+        self.sht.integrate(&w) * self.planet.radius * self.planet.radius / self.planet.g
+    }
+
     /// Accumulated precipitation per grid point, kg m⁻² (mm of water).
     pub fn precipitation(&self) -> &[f64] {
         &self.rain
@@ -1206,6 +1410,11 @@ impl PrimitiveEquations {
                 sht.synthesis(&self.state.q[k])
             } else {
                 vec![0.0; nlon * sht.nlat()]
+            },
+            cloud_water: if self.state.cloud.is_empty() {
+                vec![0.0; nlon * sht.nlat()]
+            } else {
+                sht.synthesis(&self.state.cloud[k])
             },
         }
     }
