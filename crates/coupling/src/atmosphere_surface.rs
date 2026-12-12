@@ -24,6 +24,7 @@
 //! ideal-gas law with the CIPM-2007 molar mass. Model card:
 //! `docs/models/surface-energy-balance.md`.
 
+use crate::snow::AirState;
 use worldsim_chemistry::transport::MixtureAveraged;
 use worldsim_chemistry::Mechanism;
 use worldsim_constants::exact;
@@ -172,14 +173,18 @@ impl PlanetSurface {
     }
 
     /// Advances every tile by `dt` s against the atmosphere's exchange of
-    /// its last step; returns the corrections [ΔH, ΔE] for the atmosphere.
+    /// its last step, with the air of its lowest level `air` (for the
+    /// density of new snow); returns the corrections [ΔH, ΔE] for the
+    /// atmosphere.
     pub fn step(
         &mut self,
         dt: f64,
         exchange: &[SurfaceExchange],
         ps: &[f64],
+        air: &[AirState],
     ) -> Result<Vec<[f64; 2]>, SurfaceError> {
         assert_eq!(exchange.len(), self.tiles.len());
+        assert_eq!(air.len(), self.tiles.len());
         let mut corrections = Vec::with_capacity(self.tiles.len());
         for (i, (tile, x)) in self.tiles.iter_mut().zip(exchange).enumerate() {
             let f = SurfaceForcing {
@@ -192,6 +197,8 @@ impl PlanetSurface {
                 devaporation_dqs: x.devaporation_dqsurface,
                 rain: x.rain,
                 snow: x.snow,
+                air_temperature: air[i].temperature,
+                wind_speed: air[i].wind_speed,
             };
             let out = match tile {
                 SurfaceTile::Land { column, .. } => column.step(dt, &f)?,
@@ -211,18 +218,25 @@ impl PlanetSurface {
         model.set_surface(self.columns(&ps)?);
         model.step(Time::new::<second>(dt));
         let ps = model.surface_pressure();
-        let corrections = self.step(dt, model.surface_exchange(), &ps)?;
+        let air = model.map_columns(|c| {
+            let k = c.t.len() - 1;
+            AirState {
+                temperature: c.t[k],
+                wind_speed: c.u[k].hypot(c.v[k]),
+            }
+        });
+        let corrections = self.step(dt, model.surface_exchange(), &ps, &air)?;
         model.add_surface_correction(corrections);
         Ok(())
     }
 
-    /// Water held by each tile (soil water is not modelled, so land holds
-    /// none), kg m⁻².
+    /// Water held by each tile (land: snow and the running total handed
+    /// to the ground), kg m⁻².
     pub fn water(&self) -> Vec<f64> {
         self.tiles
             .iter()
             .map(|t| match t {
-                SurfaceTile::Land { .. } => 0.0,
+                SurfaceTile::Land { column, .. } => column.water(),
                 SurfaceTile::Ocean { slab, .. } => slab.total_mass() - slab.salt(),
             })
             .collect()

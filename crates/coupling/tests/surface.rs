@@ -100,6 +100,8 @@ impl Periodic {
             devaporation_dqs: 0.0,
             rain: 0.0,
             snow: 0.0,
+            air_temperature: 288.15,
+            wind_speed: 0.0,
         }
     }
 }
@@ -215,6 +217,8 @@ fn land_energy_and_water_bookkeeping_is_exact() {
             devaporation_dqs: rho_cu,
             rain: 0.0,
             snow: 0.0,
+            air_temperature: 288.15,
+            wind_speed: 0.0,
         };
         let x = land.step(dt, &f).unwrap();
         // The returned fluxes are the linearisation at the new skin state.
@@ -287,6 +291,8 @@ fn slab_follows_the_analytic_annual_cycle() {
             devaporation_dqs: 0.0,
             rain: 0.0,
             snow: 0.0,
+            air_temperature: 288.15,
+            wind_speed: 0.0,
         };
         // A negative "short-wave" stands for any net cooling here.
         let x = slab.step(dt, &f).unwrap();
@@ -332,6 +338,8 @@ fn slab_conserves_salt_and_closes_water_and_heat_budgets() {
             devaporation_dqs: rho_cu,
             rain,
             snow: 1e-5,
+            air_temperature: t_air,
+            wind_speed: 0.0,
         };
         let m_before = slab.mass();
         let ct_before = slab.conservative_temperature();

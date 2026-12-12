@@ -58,7 +58,7 @@
 
 use worldsim_constants::exact;
 use worldsim_thermo::ice::ice_ih;
-use worldsim_thermo::sea_ice::{bulk_enthalpy_si, sea_ice_equilibrium_si, SeaIceRegime};
+use worldsim_thermo::sea_ice::{bulk_enthalpy_si, sea_ice_equilibrium_si};
 use worldsim_thermo::seawater::{freezing_temperature_si, gibbs_si, STANDARD_PRESSURE};
 use worldsim_thermo::transport::{
     ice_ih_thermal_conductivity_si, seawater_thermal_conductivity_si,
@@ -69,6 +69,7 @@ use worldsim_units::si::{
     specific_volume::cubic_meter_per_kilogram, thermodynamic_temperature::kelvin,
 };
 
+use crate::enthalpy_column::{self, cell_state, BottomFlux, CellState};
 use crate::surface::{
     latent_heat, latent_heat_fusion_triple_point, saturation_humidity,
     seawater_saturation_humidity, SurfaceError, SurfaceExchange, SurfaceForcing, SurfaceView,
@@ -95,28 +96,6 @@ struct Cell {
     enthalpy: f64,
 }
 
-/// Equilibrium state of a pure-water cell.
-#[derive(Debug, Clone, Copy)]
-struct CellState {
-    t: f64,
-    dt_dh: f64,
-    /// Liquid mass fraction.
-    liquid: f64,
-}
-
-fn cell_state(h: f64) -> Result<CellState, SurfaceError> {
-    let e = sea_ice_equilibrium_si(0.0, h, P0)?;
-    Ok(CellState {
-        t: e.temperature,
-        dt_dh: e.dt_dh,
-        liquid: if e.regime == SeaIceRegime::Ice {
-            0.0
-        } else {
-            e.brine_fraction
-        },
-    })
-}
-
 fn ice_specific_volume(t: f64) -> Result<f64, SurfaceError> {
     Ok(ice_ih(
         ThermodynamicTemperature::new::<kelvin>(t),
@@ -128,7 +107,7 @@ fn ice_specific_volume(t: f64) -> Result<f64, SurfaceError> {
 
 /// Specific enthalpy of ice Ih at the sea surface and `t` K (IAPWS-06),
 /// J/kg; defined up to and at the melting point.
-fn ice_enthalpy(t: f64) -> Result<f64, SurfaceError> {
+pub(crate) fn ice_enthalpy(t: f64) -> Result<f64, SurfaceError> {
     Ok(ice_ih(
         ThermodynamicTemperature::new::<kelvin>(t),
         Pressure::new::<pascal>(P0),
@@ -425,111 +404,30 @@ impl SeaIceSlab {
             let (k, rho) = self.cell_transport(&s)?;
             half.push(0.5 * c.mass / (rho * k));
         }
-        let g_top = 1.0 / half[0];
         let g_bot = 1.0 / half[n - 1];
-        let faces: Vec<f64> = (0..n.saturating_sub(1))
-            .map(|i| 1.0 / (half[i] + half[i + 1]))
-            .collect();
+        let mass: Vec<f64> = self.cells.iter().map(|c| c.mass).collect();
         let old: Vec<f64> = self.cells.iter().map(|c| c.enthalpy / c.mass).collect();
-
-        // Unknowns y = [T_s, h_1 … h_N]; with the skin clamped at T_m the
-        // first equation becomes T_s = T_m.
-        let solve = |clamped: bool,
-                     start: &[f64],
-                     ts_start: f64|
-         -> Result<(f64, Vec<f64>), SurfaceError> {
-            let mut hs = start.to_vec();
-            let mut ts = if clamped { t_melt } else { ts_start };
-            for _ in 0..100 {
-                let st: Vec<CellState> = hs
-                    .iter()
-                    .map(|&h| cell_state(h))
-                    .collect::<Result<_, _>>()?;
-                let m = n + 1;
-                let (mut a, mut b, mut c, mut r) =
-                    (vec![0.0; m], vec![0.0; m], vec![0.0; m], vec![0.0; m]);
-                // Skin row.
-                if clamped {
-                    b[0] = 1.0;
-                    r[0] = -(ts - t_melt);
-                } else {
-                    let (fr, dfr) = skin(ts);
-                    r[0] = -(fr - g_top * (ts - st[0].t));
-                    b[0] = dfr - g_top;
-                    c[0] = g_top * st[0].dt_dh;
-                }
-                for i in 0..n {
-                    let row = i + 1;
-                    let mu = self.cells[i].mass;
-                    let (t_dn, g_dn) = if i + 1 < n {
-                        (st[i + 1].t, faces[i])
-                    } else {
-                        (t_b, g_bot)
-                    };
-                    let down = g_dn * (st[i].t - t_dn);
-                    if i == 0 && clamped {
-                        // Skin at the melting point: the whole net surface
-                        // flux enters the top cell (and melts it).
-                        let res = mu * (hs[i] - old[i]) / dt - skin(t_melt).0 + down;
-                        r[row] = -res;
-                        b[row] = mu / dt + g_dn * st[i].dt_dh;
-                    } else {
-                        let t_up = if i == 0 { ts } else { st[i - 1].t };
-                        let g_up = if i == 0 { g_top } else { faces[i - 1] };
-                        let res = mu * (hs[i] - old[i]) / dt - g_up * (t_up - st[i].t) + down;
-                        r[row] = -res;
-                        b[row] = mu / dt + (g_up + g_dn) * st[i].dt_dh;
-                        a[row] = if i == 0 {
-                            -g_up
-                        } else {
-                            -g_up * st[i - 1].dt_dh
-                        };
-                    }
-                    if i + 1 < n {
-                        c[row] = -g_dn * st[i + 1].dt_dh;
-                    }
-                }
-                let r_skin = if clamped { 0.0 } else { r[0] };
-                let d = thomas(&a, &b, &c, r.clone());
-                let scale: f64 = self.cells.iter().map(|c| c.mass).fold(0.0, f64::max) / dt;
-                // Limit the Newton step (the enthalpy–temperature relation
-                // has a corner at the melting point): at most 10 K in T_s
-                // and 20 kJ/kg in any h, scaled together.
-                let mut lim = 1.0f64;
-                lim = lim.min(10.0 / d[0].abs().max(1e-300));
-                for v in &d[1..] {
-                    lim = lim.min(2.0e4 / v.abs().max(1e-300));
-                }
-                let d: Vec<f64> = d.iter().map(|v| v * lim.min(1.0)).collect();
-                ts += d[0];
-                let mut biggest = (d[0]).abs() * scale;
-                for i in 0..n {
-                    hs[i] += d[i + 1];
-                    biggest = biggest.max((d[i + 1] * self.cells[i].mass / dt).abs());
-                }
-                // Converged when the residual heat rates or the update's
-                // change to them fall below 1e-9 W m⁻² (round-off of the
-                // rates is ~1e-11 for thick ice).
-                let worst_res = r.iter().skip(1).fold(r_skin.abs(), |m, v| m.max(v.abs()));
-                if biggest < 1e-9 || worst_res < 1e-9 {
-                    return Ok((ts, hs));
-                }
-            }
-            Err(SurfaceError::NoConvergence)
-        };
-        let (mut ts, mut hs) = solve(false, &old, self.t_skin.min(t_melt))?;
-        if ts > t_melt {
-            (ts, hs) = solve(true, &old, t_melt)?;
-        }
-        // Heat that crossed the base, conducted up into the ice (W m⁻²).
-        let t_n = cell_state(hs[n - 1])?.t;
-        let f_up = g_bot * (t_b - t_n);
-        for (c, h) in self.cells.iter_mut().zip(&hs) {
+        let sol = enthalpy_column::solve(
+            &mass,
+            &old,
+            &half,
+            &vec![0.0; n],
+            dt,
+            skin,
+            self.t_skin,
+            t_melt,
+            BottomFlux {
+                g: g_bot,
+                c: -g_bot * t_b,
+            },
+        )?;
+        for (c, h) in self.cells.iter_mut().zip(&sol.h) {
             c.enthalpy = c.mass * h;
         }
-        // The base supplies f_up: freezing slab water releases it.
-        self.base_heat = f_up * dt;
-        Ok(ts)
+        // The base supplies the heat conducted up into the ice: freezing
+        // slab water releases it.
+        self.base_heat = -sol.bottom_flux * dt;
+        Ok(sol.t_skin)
     }
 
     /// Freezing enthalpy of the slab's water if it held `mass` kg m⁻² with
@@ -708,22 +606,4 @@ impl SeaIceSlab {
             i += 1;
         }
     }
-}
-
-/// Thomas algorithm for a tridiagonal system.
-fn thomas(a: &[f64], b: &[f64], c: &[f64], mut d: Vec<f64>) -> Vec<f64> {
-    let n = d.len();
-    let mut cp = vec![0.0; n];
-    let mut beta = b[0];
-    cp[0] = c[0] / beta;
-    d[0] /= beta;
-    for i in 1..n {
-        beta = b[i] - a[i] * cp[i - 1];
-        cp[i] = c[i] / beta;
-        d[i] = (d[i] - a[i] * d[i - 1]) / beta;
-    }
-    for i in (0..n - 1).rev() {
-        d[i] -= cp[i] * d[i + 1];
-    }
-    d
 }
