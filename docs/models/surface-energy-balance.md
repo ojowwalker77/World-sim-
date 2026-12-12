@@ -131,6 +131,26 @@ Tolerances fixed before the comparison runs.
 | L_f at the triple point | 333.4 kJ/kg (`ice-ih.md`) | 0.1 kJ/kg | pass (333.44) |
 | Slab with rain, snow and evaporation, five days | salt, mass, heat budgets | salt exact; mass 1e-9 kg m⁻²; heat 1e-12 | pass |
 
+## Coupling to the global atmosphere
+`worldsim_coupling::atmosphere_surface::PlanetSurface` holds one tile
+(land column or sea-ice slab) per atmosphere grid column and runs the
+exchange with `worldsim_fluids::primitive::PrimitiveEquations`: skin
+states in (`set_surface`), the atmosphere's step-mean fluxes and
+derivatives out (`surface_exchange`), the surface step, and the
+corrections back (`add_surface_correction`, applied in the atmosphere's
+next step). Open-water roughness needs the kinematic viscosity of air,
+ν = μ/ρ: μ from Chapman–Enskog mixture-averaged transport (`gas-transport.md`)
+of dry air of the CIPM-2007 reference composition (A. Picard, R. S.
+Davis, M. Gläser, K. Fujii, *Metrologia* 45, 149 (2008), Table 1: N₂
+0.780848, O₂ 0.209390, Ar 0.009332, CO₂ 0.00040, renormalised; the
+remaining constituents are 2.9 × 10⁻⁵), ρ = p M_a/(RT) with M_a =
+28.96546 g/mol. Humidity's effect on ν is neglected.
+
+| Test | Reference | Tolerance | Status |
+| --- | --- | --- | --- |
+| Air viscosity 220–320 K | CoolProp 8.1.0 `Air` (Lemmon et al. 2004) | 3 % | pass (+0.65 to +1.06 %) |
+| T10 aquaplanet, 50 m slab with polar ice, boundary-layer fluxes, 2 h | water lost by the ocean = water gained by the atmosphere + the queued correction | 1e-6 of the exchange | pass (2.8e-10) |
+
 ## Known limitations
 - No sea ice, snow cover, frozen soil or soil hydrology (wetness is a fixed
   input); the water thread's ice/water equilibrium will enable these.

@@ -1,0 +1,230 @@
+//! Couples the surface models ([`crate::surface::LandColumn`],
+//! [`crate::sea_ice::SeaIceSlab`]) to the global atmosphere
+//! (`worldsim_fluids::primitive::PrimitiveEquations`) through its surface
+//! interface:
+//!
+//! 1. before an atmosphere step, every grid column's surface shows its
+//!    skin state (`set_surface`);
+//! 2. the atmosphere steps, computing radiation and turbulent fluxes at
+//!    those skin states (`surface_exchange`: step means, exactly what it
+//!    took);
+//! 3. each surface solves its energy balance implicitly against those
+//!    fluxes and their derivatives, and the differences between the
+//!    fluxes it used and those the atmosphere took go back as corrections
+//!    the atmosphere applies in its next step (`add_surface_correction`),
+//!    so energy and water balance exactly across the interface, lagged by
+//!    one step.
+//!
+//! Over open water the roughness follows from the friction velocity and
+//! the kinematic viscosity of the air, ν = μ/ρ, with μ from
+//! Chapman–Enskog mixture-averaged transport (`worldsim_chemistry::
+//! transport`, GRI-Mech 3.0 data) of dry air of the CIPM-2007 composition
+//! (Picard, Davis, Gläser, Fujii, Metrologia 45, 149 (2008), Table 1: N₂,
+//! O₂, Ar and CO₂, which make up all but 2.9 × 10⁻⁵ of it) and ρ from the
+//! ideal-gas law with the CIPM-2007 molar mass. Model card:
+//! `docs/models/surface-energy-balance.md`.
+
+use worldsim_chemistry::transport::MixtureAveraged;
+use worldsim_chemistry::Mechanism;
+use worldsim_constants::exact;
+use worldsim_fluids::primitive::{PrimitiveEquations, Roughness, SurfaceColumn, SurfaceExchange};
+use worldsim_thermo::humid_air::DRY_AIR_MOLAR_MASS;
+use worldsim_units::prelude::*;
+use worldsim_units::si::time::second;
+
+use crate::sea_ice::SeaIceSlab;
+use crate::surface::{LandColumn, SurfaceError, SurfaceExchange as Exchange, SurfaceForcing};
+
+/// Dry air of the CIPM-2007 reference composition (mole fractions of its
+/// four main constituents, Picard et al. 2008, Table 1).
+const AIR: [(&str, f64); 4] = [
+    ("N2", 0.780_848),
+    ("O2", 0.209_390),
+    ("AR", 0.009_332),
+    ("CO2", 0.000_40),
+];
+
+/// Viscosity of dry air from kinetic theory.
+pub struct AirViscosity {
+    transport: MixtureAveraged,
+    x: Vec<f64>,
+}
+
+impl AirViscosity {
+    /// Builds the mixture from the GRI-Mech 3.0 transport data.
+    pub fn new() -> Self {
+        let mech = Mechanism::gri30().restrict_to_elements(&["N", "O", "AR", "C"]);
+        let transport = MixtureAveraged::gri30(&mech).expect("GRI-Mech 3.0 transport data");
+        let mut x = vec![0.0; mech.n_species()];
+        let total: f64 = AIR.iter().map(|(_, v)| v).sum();
+        for (name, v) in AIR {
+            x[mech
+                .species_index(name)
+                .expect("air species in GRI-Mech 3.0")] = v / total;
+        }
+        Self { transport, x }
+    }
+
+    /// Dynamic viscosity μ at `t` K, Pa s.
+    pub fn dynamic(&self, t: f64) -> f64 {
+        self.transport.viscosity(t, &self.x)
+    }
+
+    /// Kinematic viscosity ν = μ/ρ at `t` K and `p` Pa, m² s⁻¹ (dry ideal
+    /// gas, ρ = p M_a/(R T)).
+    pub fn kinematic(&self, t: f64, p: f64) -> f64 {
+        let rho = p * DRY_AIR_MOLAR_MASS / (exact::molar_gas_constant() * t);
+        self.dynamic(t) / rho
+    }
+}
+
+impl Default for AirViscosity {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The surface under one atmosphere column.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SurfaceTile {
+    /// Land with fixed roughness lengths (momentum, heat, moisture), m.
+    Land {
+        /// The soil column.
+        column: LandColumn,
+        /// Roughness lengths z₀ₘ, z₀ₕ, z₀q, m.
+        roughness: [f64; 3],
+    },
+    /// Ocean, open or ice-covered; `ice_roughness` (z₀ₘ, z₀ₕ, z₀q, m)
+    /// applies while ice covers it.
+    Ocean {
+        /// The slab and its ice.
+        slab: SeaIceSlab,
+        /// Roughness lengths of the ice surface, m.
+        ice_roughness: [f64; 3],
+    },
+}
+
+/// The planet's surface, one tile per atmosphere grid column (in the
+/// atmosphere's grid order).
+pub struct PlanetSurface {
+    /// Tiles in grid order.
+    pub tiles: Vec<SurfaceTile>,
+    air: AirViscosity,
+    /// Exchange of the last step, per tile.
+    last: Vec<Option<Exchange>>,
+}
+
+impl PlanetSurface {
+    /// A surface of `tiles`, in the atmosphere's grid order.
+    pub fn new(tiles: Vec<SurfaceTile>) -> Self {
+        let n = tiles.len();
+        Self {
+            tiles,
+            air: AirViscosity::new(),
+            last: vec![None; n],
+        }
+    }
+
+    /// What the last step exchanged at each tile.
+    pub fn last_exchange(&self) -> &[Option<Exchange>] {
+        &self.last
+    }
+
+    /// Skin states for the atmosphere, under surface pressures `ps` (Pa).
+    pub fn columns(&self, ps: &[f64]) -> Result<Vec<SurfaceColumn>, SurfaceError> {
+        assert_eq!(ps.len(), self.tiles.len());
+        self.tiles
+            .iter()
+            .zip(ps)
+            .map(|(tile, &p)| {
+                let fixed = |r: [f64; 3]| Roughness::Fixed {
+                    z0m: r[0],
+                    z0h: r[1],
+                    z0q: r[2],
+                };
+                let (v, roughness) = match tile {
+                    SurfaceTile::Land { column, roughness } => (column.view(p), fixed(*roughness)),
+                    SurfaceTile::Ocean {
+                        slab,
+                        ice_roughness,
+                    } => {
+                        let v = slab.view(p)?;
+                        let r = if slab.ice_covered() {
+                            fixed(*ice_roughness)
+                        } else {
+                            Roughness::Ocean {
+                                air_kinematic_viscosity: self.air.kinematic(v.t_skin, p),
+                            }
+                        };
+                        (v, r)
+                    }
+                };
+                Ok(SurfaceColumn {
+                    t_skin: v.t_skin,
+                    q_surface: v.q_surface,
+                    roughness,
+                    albedo_direct: v.albedo,
+                    albedo_diffuse: v.albedo,
+                    emissivity: v.emissivity,
+                })
+            })
+            .collect()
+    }
+
+    /// Advances every tile by `dt` s against the atmosphere's exchange of
+    /// its last step; returns the corrections [ΔH, ΔE] for the atmosphere.
+    pub fn step(
+        &mut self,
+        dt: f64,
+        exchange: &[SurfaceExchange],
+        ps: &[f64],
+    ) -> Result<Vec<[f64; 2]>, SurfaceError> {
+        assert_eq!(exchange.len(), self.tiles.len());
+        let mut corrections = Vec::with_capacity(self.tiles.len());
+        for (i, (tile, x)) in self.tiles.iter_mut().zip(exchange).enumerate() {
+            let f = SurfaceForcing {
+                pressure: ps[i],
+                shortwave_down: x.sw_down,
+                longwave_down: x.lw_down,
+                sensible: x.sensible_heat,
+                evaporation: x.evaporation,
+                dsensible_dts: x.dsensible_dtskin,
+                devaporation_dqs: x.devaporation_dqsurface,
+                rain: x.rain,
+                snow: x.snow,
+            };
+            let out = match tile {
+                SurfaceTile::Land { column, .. } => column.step(dt, &f)?,
+                SurfaceTile::Ocean { slab, .. } => slab.step(dt, &f)?,
+            };
+            corrections.push(out.correction);
+            self.last[i] = Some(out);
+        }
+        Ok(corrections)
+    }
+
+    /// One coupled step: shows the atmosphere the surface, steps it by
+    /// `dt` s, steps the surface against what it took, and queues the
+    /// corrections for the atmosphere's next step.
+    pub fn couple(&mut self, model: &mut PrimitiveEquations, dt: f64) -> Result<(), SurfaceError> {
+        let ps = model.surface_pressure();
+        model.set_surface(self.columns(&ps)?);
+        model.step(Time::new::<second>(dt));
+        let ps = model.surface_pressure();
+        let corrections = self.step(dt, model.surface_exchange(), &ps)?;
+        model.add_surface_correction(corrections);
+        Ok(())
+    }
+
+    /// Water held by each tile (soil water is not modelled, so land holds
+    /// none), kg m⁻².
+    pub fn water(&self) -> Vec<f64> {
+        self.tiles
+            .iter()
+            .map(|t| match t {
+                SurfaceTile::Land { .. } => 0.0,
+                SurfaceTile::Ocean { slab, .. } => slab.total_mass() - slab.salt(),
+            })
+            .collect()
+    }
+}

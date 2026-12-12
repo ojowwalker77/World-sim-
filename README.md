@@ -302,3 +302,12 @@ Gates: growth under a −20 °C surface matches the Stefan solution within
 0.03 %; a two-year seasonal cycle freezes 2 m of ice and melts it out
 with salt conserved bit for bit and energy and water to round-off. Model
 card: `docs/models/sea-ice.md`.
+
+**Atmosphere–surface coupling** (`worldsim-coupling::atmosphere_surface`)
+
+Land, ocean and sea ice under the global atmosphere: each step the
+atmosphere sees every column's skin, computes radiation and boundary-layer
+fluxes, and the surface answers with its implicit energy balance and the
+corrections that make the exchange exact. Gate: in a coupled aquaplanet
+the water the ocean loses equals the water the atmosphere gains to
+3e-10; air viscosity from kinetic theory within 1.1 % of CoolProp.
