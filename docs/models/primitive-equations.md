@@ -130,6 +130,24 @@ spectrally. Water then stays non-negative and its budget closes to
 round-off, with no truncation defect (model card
 `docs/models/tracer-transport.md`).
 
+## Earth preset
+`worldsim_fluids::earth::atmosphere(truncation, half_levels)` builds the
+Earth's atmosphere in one call: `earth::planet()` (GRS80 mean radius
+6 371 008.7714 m and rotation 7.292 115 × 10⁻⁵ s⁻¹, Moritz 2000; standard
+gravity), `earth::dry_air()` (R_d = R/M_a with CODATA R and the CIPM-2007
+M_a = 28.965 46 g mol⁻¹; c_p = 1003.68 J kg⁻¹ K⁻¹, the Lemmon et al.
+2000 ideal-gas c_p⁰ at 273.15 K, which varies by −0.13 % to +0.16 % over
+200–310 K), water vapour with Kessler warm rain and the WSM3 ice phase on
+the grid-point transport, semi-implicit stepping about 300 K, the
+Holtslag–Boville boundary layer and simplified Betts–Miller convection.
+The caller adds radiation (`with_forcing(RadiativeHeating …)`) and the
+surface (`set_surface` each step) and initialises the state.
+
+Grid-point water is stored as Q = q δp* of the air at the start of each
+step; a forcing stage's dq (computed with that stage's p_s) is rescaled
+by p_s,stage/p_s,0 so that the column water changes by exactly the
+stage-weighted evaporation minus precipitation.
+
 ## Parameters
 None tuned. Test values (JW06): a = 6.371229 × 10⁶ m, Ω = 7.29212 × 10⁻⁵ s⁻¹,
 g = 9.80616 m s⁻², R = 287.0, c_p = 1004.5 J kg⁻¹ K⁻¹, p₀ = 10⁵ Pa.
@@ -202,6 +220,8 @@ intended filtering of fast waves, and it sets the error at long steps.
 | Semi-implicit JW06 wave, T21 L10, 5 days at 4× the RK4 limit (2974 s; RK4 there blows up within a day) | mass, energy; p_s against RK4 at its stable step | 10⁻⁸, 10⁻⁵; 0.5 hPa rms, 2 hPa max | pass (6 × 10⁻¹⁰, 2.3 × 10⁻⁹; 0.06, 0.33 hPa) |
 | Semi-implicit time convergence, JW06 1 day | RK4 at half its limit | order > 1.8 | first pre-registered at 3600/1800/900 s: **failed** (orders 0.08, 0.27; error = implicit damping of unresolved gravity waves, ~25–30 Pa). At 600/300/150 s: pass (1.94, 2.20) |
 | Semi-implicit icy wave with grid-point water, 2 days at 3782 s (RK4 743 s) | water, energy, positivity | 10⁻¹², 10⁻⁵, −10⁻¹⁵ | pass (2.6 × 10⁻¹⁵, 1.6 × 10⁻⁷, −10⁻³¹) |
+| Earth preset `earth::atmosphere(21, L10)` from rest, pole–equator contrast, 80 % RH, 2 days at its stable step (6857 s; RK4 762 s) | steps ≥ 3× RK4; water (vapour + cloud + precipitation); positivity | ≥ 3×; 10⁻¹²; −10⁻¹⁵ | first run: **failed** (water −1.5 × 10⁻³: convection's column dq was made with stage p_s but transported with start-of-step air). Fixed by rescaling stage q tendencies to the start-of-step air mass: pass (9×; 2 × 10⁻¹⁵; −10⁻³⁹) |
+| Dry-air c_p⁰ (Lemmon et al. 2000 ideal-gas part), 200–310 K | CoolProp `Cp0mass` for `Air` | 10⁻⁵ relative | pass (−5.7 × 10⁻⁶ = Lemmon's R 8.314 51 vs CODATA's) |
 
 The JW06 balanced state itself is not band-limited (cos³φ), so at T21–T42
 its 1-day drift (0.15 and 0.04 m s⁻¹) is horizontal truncation error;
@@ -224,6 +244,8 @@ needs higher resolution than CI allows and is left as an offline check.
   wave (~200 s at T42); semi-implicit stepping lifts that to the wind
   limit. Exploratory runs of the JW06 wave stayed within 0.06 hPa rms of
   RK4 at 8× its step and degraded at 12× (0.7 hPa).
+- The Earth preset's c_p is constant (the core has no c_p(T)), and its
+  2-day test does not check realism (no radiation or surface yet).
 - The semi-implicit icy wave precipitated 4.5 × 10¹⁴ kg in 2 days against
   7.1 × 10¹⁴ kg with RK4 and grid water. The microphysics and transport
   are split per step, so precipitation depends on the step length; this

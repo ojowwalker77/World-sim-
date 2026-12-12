@@ -12,6 +12,7 @@ pub mod boussinesq;
 pub mod cloud_cover;
 pub mod clouds;
 pub mod convection;
+pub mod earth;
 pub mod eos;
 pub mod flux;
 pub mod grid;
