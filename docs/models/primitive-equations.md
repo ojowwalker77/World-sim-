@@ -237,7 +237,7 @@ intended filtering of fast waves, and it sets the error at long steps.
 | Semi-implicit time convergence, JW06 1 day | RK4 at half its limit | order > 1.8 | first pre-registered at 3600/1800/900 s: **failed** (orders 0.08, 0.27; error = implicit damping of unresolved gravity waves, ~25–30 Pa). At 600/300/150 s: pass (1.94, 2.20) |
 | Semi-implicit icy wave with grid-point water, 2 days at 3782 s (RK4 743 s) | water, energy, positivity | 10⁻¹², 10⁻⁵, −10⁻¹⁵ | pass (2.6 × 10⁻¹⁵, 1.6 × 10⁻⁷, −10⁻³¹) |
 | Earth preset `earth::atmosphere(21, L10)` from rest, pole–equator contrast, 80 % RH, 2 days at its stable step (6857 s; RK4 762 s) | steps ≥ 3× RK4; water (vapour + cloud + precipitation); positivity | ≥ 3×; 10⁻¹²; −10⁻¹⁵ | first run: **failed** (water −1.5 × 10⁻³: convection's column dq was made with stage p_s but transported with start-of-step air). Fixed by rescaling stage q tendencies to the start-of-step air mass: pass (9×; 2 × 10⁻¹⁵; −10⁻³⁹) |
-| Earth preset energy budget with grey radiation over a wet ocean, a flux correction every step, T10 L8, 12 h at 1 h steps | ΔE = radiation (top − surface) + energy_into_atmosphere + latent_energy + correction_energy + projection defect | 10⁻⁵ of gross exchange | **failed**: −1.29 × 10⁻³ at 1 h (5.8 × 10⁻⁵ at 10 min, 7.1 × 10⁻⁵ with RK4 at 10 min). Without any column physics the run leaves the same absolute residual (≈ −0.45 W m⁻²): the time splitting between spectral dynamics and grid-point water, not a missing term. Correction energy matches what was applied; per-column latent energy sums to the global one |
+| Earth preset energy budget with grey radiation over a wet ocean, a flux correction every step, T10 L8, 12 h at 1 h steps | ΔE = radiation (top − surface) + energy_into_atmosphere + latent_energy + correction_energy + projection defect | 10⁻⁵ of gross exchange | **failed**: −1.29 × 10⁻³ at 1 h (5.8 × 10⁻⁵ at 10 min, 7.1 × 10⁻⁵ with RK4 at 10 min). The same spin-up with dry air and no physics loses the same energy (≈ −0.45 W m⁻² over the 12 h): the time scheme's damping of the adjustment's gravity waves, not a missing term. Correction energy matches what was applied; per-column latent energy sums to the global one |
 | Dry-air c_p⁰ (Lemmon et al. 2000 ideal-gas part), 200–310 K | CoolProp `Cp0mass` for `Air` | 10⁻⁵ relative | pass (−5.7 × 10⁻⁶ = Lemmon's R 8.314 51 vs CODATA's) |
 
 The JW06 balanced state itself is not band-limited (cos³φ), so at T21–T42
@@ -261,15 +261,16 @@ needs higher resolution than CI allows and is left as an offline check.
   wave (~200 s at T42); semi-implicit stepping lifts that to the wind
   limit. Exploratory runs of the JW06 wave stayed within 0.06 hPa rms of
   RK4 at 8× its step and degraded at 12× (0.7 hPa).
-- Moist energy with grid-point water is not conserved by the time
-  stepping: q is transported after the spectral dynamics step, so the
-  c_p,v T q part of E and the T_v coupling are split. In the Earth preset
-  spun up from rest this costs about −0.45 W m⁻² of global energy at 1 h
-  steps, falling about 20× at 10 min. Every physics source is reported
-  (`SurfaceExchange` top and surface radiation, `energy_into_atmosphere`,
-  `latent_heating`, `correction_heating`; `latent_energy()`,
-  `correction_energy()`), so a climate loop can measure this residual
-  each step; no energy fixer is applied.
+- Long steps lose energy: the time schemes damp gravity waves with
+  frequencies near 1/Δt (the implicit stages of ARK2 are L-stable), and
+  the energy of the damped waves is not returned as heat. A dry T10 L8
+  adjustment from rest at 1 h steps loses −0.38 W m⁻² on day 1 and
+  −0.18 W m⁻² on day 4; at 30 min steps −0.05 W m⁻² on day 1; at 10 min
+  about 20× less than at 1 h (RK4 alike). Every physics source is
+  reported (`SurfaceExchange` top and surface radiation,
+  `energy_into_atmosphere`, `latent_heating`, `correction_heating`;
+  `latent_energy()`, `correction_energy()`), so a climate loop can
+  measure this residual each step; no energy fixer is applied.
 - The Earth preset's c_p is constant (the core has no c_p(T)), and its
   2-day test does not check realism (no radiation or surface yet).
 - The semi-implicit icy wave precipitated 4.5 × 10¹⁴ kg in 2 days against
