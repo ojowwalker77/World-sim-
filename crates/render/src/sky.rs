@@ -15,14 +15,20 @@
 //!   *Radiative Transfer* (1960), §I.18), attenuated on the way to the
 //!   observer, integrated along each view ray.
 //!
-//! Model card: `docs/models/spectral-rendering.md` (aerosols, ozone and
-//! multiple scattering are listed there as missing).
+//! - Aerosol (optional): AERONET-retrieved size distributions and refractive
+//!   indices turned into τ(λ), ω₀(λ) and P(Θ, λ) by Mie theory
+//!   ([`crate::aerosol`]), exponential in height; it scatters with the
+//!   molecules and dims and reddens the direct Sun.
+//!
+//! Model card: `docs/models/spectral-rendering.md` (ozone and multiple
+//! scattering are listed there as missing).
 
 use std::f64::consts::PI;
 
 use worldsim_constants::si;
 use worldsim_radiation::{rayleigh, solar, solar_spectrum, standard_atmosphere};
 
+use crate::aerosol::AerosolLayer;
 use crate::math::Vec3;
 use crate::spectrum::{Tabulated, LAMBDA_MAX, LAMBDA_MIN};
 
@@ -123,29 +129,39 @@ fn hits_ground(r: f64, mu: f64) -> bool {
 const PATH_STEPS: usize = 96;
 
 impl Density {
-    /// Column number density (m⁻²) from altitude `z` along a direction of
-    /// cosine `mu` to the vertical, to the top of the atmosphere; `None`
-    /// if the path meets the ground. Trapezoidal rule on nodes clustered
+    /// Columns from altitude `z` along a direction of cosine `mu` to the
+    /// vertical, to the top of the atmosphere: air number column (m⁻²) and
+    /// the fraction of the vertical aerosol column crossed (profile
+    /// e^(−z/H)/H, scale height `h_a`; 0 without aerosol). `None` if the
+    /// path meets the ground. Trapezoidal rule on nodes clustered
     /// quadratically toward the start, where the air is densest.
-    fn column(&self, z: f64, mu: f64) -> Option<f64> {
+    fn columns(&self, z: f64, mu: f64, h_a: Option<f64>) -> Option<(f64, f64)> {
         let r = EARTH_RADIUS + z;
         if hits_ground(r, mu) {
             return None;
         }
+        let aer = |zz: f64| h_a.map_or(0.0, |h| (-zz.max(0.0) / h).exp() / h);
         let len = exit_distance(r, mu, EARTH_RADIUS + ATMOSPHERE_TOP);
-        let mut acc = 0.0;
+        let (mut acc, mut acc_a) = (0.0, 0.0);
         let mut prev_s = 0.0;
-        let mut prev_n = self.at(z);
+        let (mut prev_n, mut prev_a) = (self.at(z), aer(z));
         for i in 1..=PATH_STEPS {
             let u = i as f64 / PATH_STEPS as f64;
             let s = len * u * u;
             let rr = (r * r + s * s + 2.0 * r * s * mu).sqrt();
-            let n = self.at(rr - EARTH_RADIUS);
+            let zz = rr - EARTH_RADIUS;
+            let (n, f) = (self.at(zz), aer(zz));
             acc += 0.5 * (n + prev_n) * (s - prev_s);
+            acc_a += 0.5 * (f + prev_a) * (s - prev_s);
             prev_s = s;
             prev_n = n;
+            prev_a = f;
         }
-        Some(acc)
+        Some((acc, acc_a))
+    }
+
+    fn column(&self, z: f64, mu: f64) -> Option<f64> {
+        self.columns(z, mu, None).map(|c| c.0)
     }
 }
 
@@ -190,6 +206,10 @@ pub struct Sky {
     n_lambda: usize,
 }
 
+/// A node on a view path: distance, air density, aerosol profile and the
+/// (air, aerosol) columns toward the Sun, if the Sun is not occulted.
+type PathNode = (f64, f64, f64, Option<(f64, f64)>);
+
 fn elevation_of(i: usize) -> f64 {
     let u = i as f64 / (N_ELEV - 1) as f64;
     0.5 * PI * u * u
@@ -201,13 +221,26 @@ impl Sky {
         Self::with_sun(place.direction(), place.distance_au())
     }
 
-    /// Sky with the Sun toward unit vector `sun_dir` at `r_au` au.
+    /// Sky with the Sun toward unit vector `sun_dir` at `r_au` au, clear
+    /// (molecular scattering only).
     pub fn with_sun(sun_dir: Vec3, r_au: f64) -> Self {
+        Self::with_aerosol(sun_dir, r_au, None)
+    }
+
+    /// Sky with the Sun toward `sun_dir` at `r_au` au and an optional
+    /// aerosol layer, whose optics must be tabulated on [`Sky::lambdas`].
+    pub fn with_aerosol(sun_dir: Vec3, r_au: f64, aerosol: Option<&AerosolLayer>) -> Self {
         let density = Density::new();
-        let n_lambda = ((LAMBDA_MAX - LAMBDA_MIN) / SKY_DL).round() as usize + 1;
-        let lambdas: Vec<f64> = (0..n_lambda)
-            .map(|i| LAMBDA_MIN + SKY_DL * i as f64)
-            .collect();
+        let lambdas = Self::lambdas();
+        let n_lambda = lambdas.len();
+        if let Some(a) = aerosol {
+            assert_eq!(
+                a.optics.len(),
+                n_lambda,
+                "aerosol optics on the sky's wavelengths"
+            );
+        }
+        let h_a = aerosol.map(|a| a.scale_height);
         let sigma: Vec<f64> = lambdas
             .iter()
             .map(|l| rayleigh::cross_section(l * 1e-9, CO2))
@@ -215,6 +248,12 @@ impl Sky {
         let king: Vec<f64> = lambdas
             .iter()
             .map(|l| rayleigh::king_factor(l * 1e-9, CO2))
+            .collect();
+        let tau_a: Vec<f64> = (0..n_lambda)
+            .map(|j| aerosol.map_or(0.0, |a| a.optics[j].tau_ext))
+            .collect();
+        let tau_a_sca: Vec<f64> = (0..n_lambda)
+            .map(|j| aerosol.map_or(0.0, |a| a.optics[j].tau_ext * a.optics[j].omega0))
             .collect();
         // Top-of-atmosphere spectral irradiance, W m⁻² nm⁻¹, averaged over
         // each SKY_DL bin of the 1-nm HSRS.
@@ -229,10 +268,9 @@ impl Sky {
         let sin_radius = SOLAR_RADIUS / (r_au * AU);
         let sun_cos_radius = (1.0 - sin_radius * sin_radius).sqrt();
         let sun_solid_angle = 2.0 * PI * (1.0 - sun_cos_radius);
-        let col_sun_ground = density.column(0.0, sun_dir.y);
-        let trans: Vec<f64> = sigma
-            .iter()
-            .map(|s| col_sun_ground.map_or(0.0, |c| (-s * c).exp()))
+        let col_sun_ground = density.columns(0.0, sun_dir.y, h_a);
+        let trans: Vec<f64> = (0..n_lambda)
+            .map(|j| col_sun_ground.map_or(0.0, |(c, a)| (-sigma[j] * c - tau_a[j] * a).exp()))
             .collect();
         let sun_irradiance = Tabulated::new(
             LAMBDA_MIN,
@@ -251,7 +289,9 @@ impl Sky {
         let sun_elev = sun_dir.y.clamp(-1.0, 1.0).asin();
         let mut table = vec![0.0; N_ELEV * N_AZ * n_lambda];
         let r0 = EARTH_RADIUS;
-        let mut lsum = vec![0.0; n_lambda];
+        let aer = |zz: f64| h_a.map_or(0.0, |h| (-zz.max(0.0) / h).exp() / h);
+        let mut sum_r = vec![0.0; n_lambda];
+        let mut sum_a = vec![0.0; n_lambda];
         for ie in 0..N_ELEV {
             let elev = elevation_of(ie).max(1e-4);
             for ia in 0..N_AZ {
@@ -262,9 +302,11 @@ impl Sky {
                 let s = Vec3::new(sun_elev.cos(), sun_elev.sin(), 0.0);
                 let cos_theta = v.dot(s);
                 let len = exit_distance(r0, v.y, EARTH_RADIUS + ATMOSPHERE_TOP);
-                lsum.iter_mut().for_each(|x| *x = 0.0);
-                let mut col_view = 0.0;
-                let mut prev: Option<(f64, f64, Option<f64>)> = None; // (s, n, col_sun)
+                sum_r.iter_mut().for_each(|x| *x = 0.0);
+                sum_a.iter_mut().for_each(|x| *x = 0.0);
+                let (mut cv, mut cva) = (0.0, 0.0);
+                // (s, n, f_aer, sun columns)
+                let mut prev: Option<PathNode> = None;
                 for k in 0..=PATH_STEPS {
                     let u = k as f64 / PATH_STEPS as f64;
                     let sd = len * u * u;
@@ -272,27 +314,34 @@ impl Sky {
                     let r = pos.length();
                     let up = pos / r;
                     let z = r - EARTH_RADIUS;
-                    let n = density.at(z);
-                    let col_sun = density.column(z, up.dot(s));
-                    if let Some((ps, pn, pcs)) = prev {
+                    let (n, fa) = (density.at(z), aer(z));
+                    let col_sun = density.columns(z, up.dot(s), h_a);
+                    if let Some((ps, pn, pfa, pcs)) = prev {
                         let ds = sd - ps;
-                        col_view += 0.5 * (n + pn) * ds;
-                        // Trapezoid on the integrand n σ P E e^{-σ(N_v + N_s)}.
+                        let (pcv, pcva) = (cv, cva);
+                        cv += 0.5 * (n + pn) * ds;
+                        cva += 0.5 * (fa + pfa) * ds;
+                        // Trapezoid on the integrands (n, f) e^{−τ(view + sun)}.
                         for j in 0..n_lambda {
-                            let f = |nn: f64, cs: Option<f64>, cv: f64| {
-                                cs.map_or(0.0, |cs| nn * (-sigma[j] * (cv + cs)).exp())
+                            let t = |c: Option<(f64, f64)>, v_air: f64, v_aer: f64| {
+                                c.map_or(0.0, |(sa, sb)| {
+                                    (-sigma[j] * (v_air + sa) - tau_a[j] * (v_aer + sb)).exp()
+                                })
                             };
-                            let a = f(pn, pcs, col_view - 0.5 * (n + pn) * ds);
-                            let b = f(n, col_sun, col_view);
-                            lsum[j] += 0.5 * (a + b) * ds;
+                            let t0 = t(pcs, pcv, pcva);
+                            let t1 = t(col_sun, cv, cva);
+                            sum_r[j] += 0.5 * (pn * t0 + n * t1) * ds;
+                            sum_a[j] += 0.5 * (pfa * t0 + fa * t1) * ds;
                         }
                     }
-                    prev = Some((sd, n, col_sun));
+                    prev = Some((sd, n, fa, col_sun));
                 }
                 let base = (ie * N_AZ + ia) * n_lambda;
                 for j in 0..n_lambda {
-                    table[base + j] =
-                        lsum[j] * sigma[j] * rayleigh_phase(cos_theta, king[j]) * e0[j];
+                    let p_a = aerosol.map_or(0.0, |a| a.optics[j].phase(cos_theta));
+                    table[base + j] = e0[j]
+                        * (sum_r[j] * sigma[j] * rayleigh_phase(cos_theta, king[j])
+                            + sum_a[j] * tau_a_sca[j] * p_a);
                 }
             }
         }
@@ -305,6 +354,12 @@ impl Sky {
             table,
             n_lambda,
         }
+    }
+
+    /// Wavelengths of the sky's spectral tables, nm.
+    pub fn lambdas() -> Vec<f64> {
+        let n = ((LAMBDA_MAX - LAMBDA_MIN) / SKY_DL).round() as usize + 1;
+        (0..n).map(|i| LAMBDA_MIN + SKY_DL * i as f64).collect()
     }
 
     /// Sky radiance (without the solar disk) toward unit direction `d`

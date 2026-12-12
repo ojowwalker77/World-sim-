@@ -29,6 +29,17 @@ layer's reference renderer: offline, CPU, deterministic.
   with the depolarisation-corrected Rayleigh phase function
   P(Θ) = 3[(1 + 3γ) + (1 − γ) cos²Θ] / (16π (1 + 2γ)), γ = ρ / (2 − ρ),
   ρ = 6(F − 1)/(3 + 7F) from the King factor F (Chandrasekhar 1960).
+- **Aerosol (haze and dust)**: an AERONET aerosol model, Dubovik et al.
+  (2002) Table 1: bimodal lognormal volume size distribution
+  dV/d ln r = Σᵢ Cᵢ/(√(2π) σᵢ) exp(−(ln r − ln rᵢ)²/(2σᵢ²)), with rᵢ, Cᵢ
+  linear in τ(440) as tabulated, and a complex refractive index n − ik.
+  Mie theory (Bohren & Huffman 1983, BHMIE; Wiscombe 1980 term count)
+  gives Q_ext, Q_sca and S₁, S₂ per particle; integrating over the size
+  distribution gives the column τ_a(λ), single-scattering albedo ω₀(λ) and
+  phase function P_a(Θ, λ). Vertical profile exponential with scale height
+  H. The direct beam becomes T = exp(−σN − τ_a A), A the aerosol slant
+  fraction, and the skylight integrand adds the aerosol term
+  ω₀(λ) τ_a(λ) p(z) P_a(Θ, λ), p(z) = e^(−z/H)/H, to the Rayleigh term (both single scattering).
 - **Lambertian paints**: f_r = ρ(λ) / π, ρ(λ) a measured ColorChecker patch.
 - **Metals**: Cook–Torrance microfacet BRDF with the GGX distribution and
   separable Smith masking (Walter et al. 2007), exact complex Fresnel
@@ -79,6 +90,10 @@ layer's reference renderer: offline, CPU, deterministic.
 - S. Lagarde & C. de Rousiers, "Moving Frostbite to PBR", SIGGRAPH 2014 course.
 - E. Reinhard, M. Stark, P. Shirley, J. Ferwerda, "Photographic tone reproduction for digital images", SIGGRAPH 2002.
 - I. Wald, "On fast construction of SAH-based bounding volume hierarchies", IEEE RT 2007.
+- O. Dubovik et al., "Variability of absorption and optical properties of key aerosol types observed in worldwide locations", J. Atmos. Sci. 59, 590 (2002), Table 1.
+- C. F. Bohren & D. R. Huffman, *Absorption and Scattering of Light by Small Particles*, Wiley (1983), Appendix A (BHMIE).
+- W. J. Wiscombe, "Improved Mie scattering algorithms", Appl. Opt. 19, 1505 (1980).
+- S. Prahl, miepython 3.4.0 (oracle only, `tools/oracles/render_optics.py`).
 - M. O'Neill, PCG random number generators, HMC-CS-2014-0905.
 
 ## Parameters
@@ -91,6 +106,9 @@ layer's reference renderer: offline, CPU, deterministic.
 | a(λ) | pure water absorption | table | m⁻¹ | 5–15 % (paper) | Pope & Fry 1997 |
 | n + ik | gold optical constants | table | — | ~ few % | Johnson & Christy 1972 |
 | ρ(λ) | paint reflectances | ColorChecker | — | chart-to-chart ~1 % | BabelColor 2006 |
+| model | aerosol type | Paris urban (default) or GSFC | — | Table 1 std devs | Dubovik 2002 |
+| τ(440) | aerosol optical depth | 0.26 (Paris mean) | — | scene/weather input | Dubovik 2002 |
+| H | aerosol scale height | 1500 | m | scene input (≈1–2 km boundary layer) | scene definition |
 | α | GGX roughness of gilded surfaces | 0.2 | — | material choice | scene definition |
 
 The paints, the gold finish roughness and the geometry are **scene
@@ -98,7 +116,7 @@ choices** (what the model is made of), not tuned constants of the physics.
 
 ## Validity range
 Visible light 380–720 nm. Geometric optics (features ≫ wavelength).
-Clear, aerosol-free air at sea level, Sun above the horizon. Liquid water
+Air with one AERONET aerosol type (or clear) at sea level, Sun above the horizon. Liquid water
 0–40 °C at ~1 atm (IAPWS-95 liquid; R9-97 range 261–773 K). Surfaces opaque
 except water. Static scenes (one instant).
 
@@ -129,6 +147,11 @@ PCG32 seeded by pixel index, so images do not depend on the thread count.
 | Sun direction | `solar::cos_zenith`, hour-angle sign | 1e-12 | pass |
 | Direct-beam transmittance, μ = 0.8 | Beer–Lambert, plane-parallel air mass | 4e-4 | pass |
 | Zenith sky, Sun at zenith | single scattering closed form E₀ P(0) τ e^(−τ) | 0.2 % | pass |
+| Mie Q_ext, Q_sca, g, S₁/S₂ (6 cases, x 0.1–150, absorbing) | miepython 3.4.0 | 1e-9 | pass |
+| Paris and GSFC ω₀, g at 440/670 nm | Dubovik 2002 Table 1 retrievals | table std dev | pass |
+| Aerosol τ(440) from size distribution, Ångström 440–870 | Table 1 τ(440); 1.2–2.5 | 30 %; range | pass |
+| Overhead Sun with haze | exp(−τ_a(λ)) of the Mie optics | 2e-3 | pass |
+| Haze reddens low Sun, brightens aureole | qualitative (g ≈ 0.7) | ratios | pass |
 | Rayleigh phase normalisation | ∫P dΩ = 1 | 1e-6 | pass |
 | Thin lens: sharp at focus, blur diameter, CoC formula | Gaussian optics | 1e-9 | pass |
 | Furnace: convex Lambertian ρ = 1, 0.5, 0.18 | ρ L | 4 σ | pass |
@@ -137,10 +160,16 @@ PCG32 seeded by pixel index, so images do not depend on the thread count.
 | Determinism across thread counts | bitwise | exact | pass |
 
 ## Known limitations
-- **No aerosols, ozone or multiple scattering in the sky**: skies are too
-  dark near the horizon and twilight lacks the ozone blue; the Sun's colour
-  at low elevation misses aerosol reddening. Next: OPAC/Ångström aerosols,
-  O₃ Chappuis band, and multiple scattering (e.g. precomputed transport).
+- **No ozone or multiple scattering in the sky**: skies are too dark near
+  the horizon (strongly so with haze, which scatters many times) and
+  twilight lacks the ozone blue. Next: O₃ Chappuis band and multiple
+  scattering (e.g. precomputed transport).
+- **No aerial perspective**: haze acts on the sky and the sunlight but not
+  along camera rays inside the scene. At 1:1000 the scene spans ≈1 km, so
+  real haze there would add a few % veil; real miniatures sit in clean air.
+- **Aerosol is not yet driven by the engine**: τ(440), type and scale
+  height are scene inputs; they should come from the atmosphere model's
+  boundary-layer height and an aerosol tracer when one exists.
 - **The river has wind waves but no current** (`docs/models/wind-waves.md`):
   the planar shallow-water solver of the fluids crate is not connected yet.
   Its depth and velocity will set the mean surface and Doppler-shift the waves.
