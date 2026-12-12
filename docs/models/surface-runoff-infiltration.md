@@ -25,10 +25,10 @@ Soil column under each pervious cell (depth d down):
 R rain rate, i infiltration rate (m s⁻¹), other symbols as in the two
 cards above. At the surface the soil takes everything it is offered (rain
 plus standing water) up to its infiltration capacity, the flux it takes
-with the surface held at ψ = 0; when the offer exceeds the capacity the
-surface sits at ψ = 0 and the rest stays on (or runs over) the ground.
-This is infiltration-excess (Hortonian) runoff (Horton 1933). The ponded
-water's own head is neglected in the soil boundary (ψ = 0, not ψ = h).
+with the surface held at ψ = h, the head of the water standing on it (its
+weight adds to the suction; ψ = 0 just as ponding starts); the rest stays
+on (or runs over) the ground. This is infiltration-excess (Hortonian)
+runoff (Horton 1933).
 
 ## Sources
 - Horton, R. E. (1933), "The role of infiltration in the hydrologic
@@ -60,8 +60,9 @@ own ledger to round-off; each soil column closes its balance to round-off
 
 ## Numerical method
 Lie splitting per coupling step Δt_c, cell by cell: (1) the soil column
-steps Δt_c with supply P = h/Δt_c + R (its own choice of flux or ψ = 0
-boundary, backward Euler); (2) e = RΔt_c − I goes to the surface, as rain
+steps Δt_c under a pond of depth h with rain R arriving (`TopBoundary::Pond`:
+flux R while the soil takes it all, else ψ = h, capped at h + RΔt_c;
+backward Euler); (2) e = RΔt_c − I goes to the surface, as rain
 of rate e/Δt_c over the step if e ≥ 0, or as an immediate removal of
 standing water (with its momentum) if e < 0 — never more than h; (3) the
 surface advances Δt_c with its own CFL-limited steps. First order in
@@ -78,8 +79,11 @@ initial ψ = −0.5 m, free drainage. Test file
 1. **Flat field, heavy rain.** 2 × 2 cells, walls, flat bed, rain
    50 mm h⁻¹ for 3 h, Δt_c = 60 s. On a flat field the surface water only
    stores what the soil refuses, so the pond depth must equal the
-   cumulative runoff of a standalone column under the same supply and
-   steps (time to ponding included). Tolerance 10⁻¹² m.
+   pond of a standalone column under the same rain and steps (time to
+   ponding included). Tolerance 10⁻¹² m. (Written for the first version,
+   which held the surface at ψ = 0 and compared with the standalone
+   column's runoff; 5.4 × 10⁻¹⁶ m then. Re-run unchanged in substance with
+   the pond boundary.)
 2. **Light rain on a sloping soil plane.** L = 100 m, S = 0.01,
    n = 0.03, Δx = 1 m, open outlet, rain 5 mm h⁻¹ (below K_s) for 3 h.
    No water may reach the surface or the outlet: outflow exactly 0, all
@@ -87,7 +91,8 @@ initial ψ = −0.5 m, free drainage. Test file
 3. **Run-on and infiltration-excess on a plane.** Same plane, upper half
    (x < 50 m) impervious, lower half soil, rain 50 mm h⁻¹ for 12 h,
    Δt_c = 10 s. At steady state each soil column is saturated with unit
-   gradient and takes exactly K_s, so continuity gives the outlet
+   gradient and takes exactly K_s (under a pond the head is ψ = h all the
+   way down, still unit gradient), so continuity gives the outlet
    discharge q = R L − K_s L/2 = 1.2003 × 10⁻³ m² s⁻¹ (first written as
    1.2017 × 10⁻³, an arithmetic slip corrected before the run). Tolerance: outflow
    averaged over the last 10 min within 0.5 %; volume ledger closed to
@@ -96,17 +101,13 @@ initial ψ = −0.5 m, free drainage. Test file
 
 | Test | Reference | Tolerance | Status |
 | --- | --- | --- | --- |
-| Flat field, heavy rain | standalone column | 10⁻¹² m | pass (5.4 × 10⁻¹⁶ m; ponding after 9 min, 9.3 cm pond at 3 h) |
+| Flat field, heavy rain | standalone column | 10⁻¹² m | pass (1.3 × 10⁻¹⁵ m; ponding after 9 min, 9.3 cm pond at 3 h) |
 | Light rain on a soil plane | no runoff | outflow 0 exactly | pass (0; 1.5 m³ rain all in the soil) |
 | Run-on plane, steady outflow | continuity: R L − K_s L/2 | 0.5 % | pass (0.000 %; steady from about 2 h) |
 | Run-on plane, ledger | exact | 10⁻¹⁰ relative | pass (3.3 × 10⁻¹³) |
 | Run-on plane, Δt_c 20 s vs 5 s | self | ≤ 2 % L1 | pass (0.003 %) |
 
 ## Known limitations
-- The ponded depth does not push water into the soil (surface held at
-  ψ = 0, not ψ = h); for ponds of a few cm over a metre of soil this
-  understates infiltration by a few per cent. A ponded-head soil boundary
-  is planned in the soil-water model.
 - First-order splitting in Δt_c.
 - No lateral subsurface flow, groundwater or return flow (saturation
   excess from a rising water table); no surface evaporation, depression

@@ -51,12 +51,13 @@ fn flat_field_ponds_what_a_standalone_column_refuses() {
     field.set_rain(&[HEAVY; 4]);
     let mut alone = column();
     let dt = 60.0;
-    let (mut runoff, mut worst, mut ponded_at) = (0.0, 0.0f64, None);
+    let (mut pond, mut worst, mut ponded_at) = (0.0, 0.0f64, None);
     for k in 1..=180 {
         let w = alone
             .step(
                 dt,
-                TopBoundary::Supply {
+                TopBoundary::Pond {
+                    depth: pond,
                     rate: HEAVY,
                     dry_head: -1.0e3,
                 },
@@ -64,20 +65,20 @@ fn flat_field_ponds_what_a_standalone_column_refuses() {
                 &[],
             )
             .unwrap();
-        runoff += w.runoff;
+        pond = w.runoff;
         field.step(s(dt)).unwrap();
         for h in field.surface().depths() {
-            worst = worst.max((h - runoff).abs());
+            worst = worst.max((h - pond).abs());
         }
-        if ponded_at.is_none() && runoff > 0.0 {
+        if ponded_at.is_none() && pond > 0.0 {
             ponded_at = Some(k as f64 * dt);
         }
     }
     println!(
-        "ponding after {:?} s, pond {:.4} m, worst |h − runoff| {worst:.1e} m",
-        ponded_at, runoff
+        "ponding after {:?} s, pond {:.4} m, worst |h − pond| {worst:.1e} m",
+        ponded_at, pond
     );
-    assert!(runoff > 0.0);
+    assert!(pond > 0.0);
     assert!(worst <= 1e-12);
 }
 

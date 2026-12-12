@@ -7,10 +7,9 @@
 //! ([`crate::soil_water::SoilWaterColumn`]). Each coupling step of length
 //! Δt, cell by cell:
 //!
-//! 1. the soil column is offered the water standing on the cell plus the
-//!    rain of the step, as a supply rate P = h/Δt + R. It takes what it
-//!    can: everything if P is below its infiltration capacity (surface
-//!    head ψ = 0), the capacity otherwise;
+//! 1. the soil column steps with the water standing on the cell as a pond
+//!    of depth h (surface head ψ = h) and the rain R arriving on it
+//!    ([`TopBoundary::Pond`]). It takes what it can, at most h + RΔt;
 //! 2. the difference e = RΔt − I between rain and infiltration I goes to
 //!    the surface: if positive it falls on the surface flow as rain of rate
 //!    e/Δt during the step (mass source, no momentum); if negative the
@@ -35,7 +34,7 @@ use worldsim_units::si::time::second;
 use worldsim_units::si::volume::cubic_meter;
 
 /// Surface head that would limit evaporation. The coupler only supplies
-/// water (P ≥ 0), so the soil model never uses it.
+/// water (R ≥ 0), so the soil model never uses it.
 const UNUSED_DRY_HEAD: f64 = -1.0e3;
 
 /// Failure of a coupled step.
@@ -175,8 +174,9 @@ impl SurfaceRunoff {
                 surface_rain[k] = r;
                 continue;
             };
-            let supply = TopBoundary::Supply {
-                rate: depth[k] / dt + r,
+            let supply = TopBoundary::Pond {
+                depth: depth[k],
+                rate: r,
                 dry_head: UNUSED_DRY_HEAD,
             };
             let w = col
