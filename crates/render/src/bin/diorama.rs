@@ -5,16 +5,19 @@
 //!     [--width 1600] [--height 680] [--spp 64] [--utc 2026-09-21T16:30] \
 //!     [--out diorama.png] [--ev auto|<EV100>] [--f 4] [--focus <m at model scale; default: the look-at point>]
 //!     [--cam dx,y,dz (from the hall)] [--look x,y,z]
+//!     [--wind 4 (U10 m/s; 0 = flat)] [--wind-dir 90 (toward, deg from north)]
+//!     [--fetch 800 (m)] [--time 0 (s)]
 //! ```
 
 use std::path::PathBuf;
 
 use worldsim_radiation::solar::julian_date;
 use worldsim_render::camera::MiniatureCamera;
-use worldsim_render::diorama::{build, materials, TownLayout};
+use worldsim_render::diorama::{build, materials, river_sea, TownLayout};
 use worldsim_render::integrator::{render, Environment, RenderSettings, Scene};
 use worldsim_render::math::Vec3;
 use worldsim_render::sky::{Sky, SunPlacement};
+use worldsim_render::waves::WaveField;
 
 fn main() {
     let mut width = 1600;
@@ -27,6 +30,10 @@ fn main() {
     let mut f_number = 4.0;
     let mut cam = (520.0, 95.0, 330.0);
     let mut look: Option<(f64, f64, f64)> = None;
+    let mut wind = 4.0;
+    let mut wind_dir: f64 = 90.0;
+    let mut fetch = 800.0;
+    let mut time = 0.0;
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
     while i < args.len() {
@@ -43,6 +50,14 @@ fn main() {
                 let p: Vec<f64> = v.split(',').map(|s| s.parse().expect("x,y,z")).collect();
                 cam = (p[0], p[1], p[2]);
             }
+            "--wind" => wind = v.parse().expect("U10, m/s (0: flat water)"),
+            "--wind-dir" => {
+                wind_dir = v
+                    .parse()
+                    .expect("direction the wind blows toward, deg from north")
+            }
+            "--fetch" => fetch = v.parse().expect("fetch, m"),
+            "--time" => time = v.parse().expect("time, s"),
             "--look" => {
                 let p: Vec<f64> = v.split(',').map(|s| s.parse().expect("x,y,z")).collect();
                 look = Some((p[0], p[1], p[2]));
@@ -75,9 +90,23 @@ fn main() {
         sd.x.atan2(-sd.z).to_degrees().rem_euclid(360.0),
         t0.elapsed().as_secs_f64()
     );
+    let waves = (wind > 0.0).then(|| {
+        let sea = river_sea(&layout, 288.15, wind, fetch);
+        let a = wind_dir.to_radians();
+        // Scene: +x east, −z north.
+        let dir = (a.sin(), -a.cos());
+        let sp = sea.spectrum();
+        eprintln!(
+            "wind sea: U10 {wind} m/s, fetch {fetch} m, inverse wave age {:.2}, peak wavelength {:.2} m, u* {:.3} m/s",
+            sp.omega,
+            std::f64::consts::TAU / sp.kp,
+            sea.friction_velocity()
+        );
+        WaveField::new(&sea, 16.0, 1024, dir, time, 11)
+    });
     let scene = Scene {
         bvh: build(&layout),
-        materials: materials(288.15),
+        materials: materials(288.15, waves),
         environment: Environment::Sky(Box::new(sky)),
     };
     eprintln!("{} triangles", scene.bvh.triangles.len());

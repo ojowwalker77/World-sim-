@@ -132,7 +132,10 @@ fn mirror_glass_and_water_conserve_energy_in_a_furnace() {
     let scene = Scene {
         bvh: Bvh::new(m.triangles),
         materials: vec![
-            Material::Water(Box::new(water)),
+            Material::Water {
+                water: Box::new(water),
+                waves: None,
+            },
             Material::Diffuse(Tabulated::constant(1.0)),
         ],
         environment: Environment::Uniform(1.0),

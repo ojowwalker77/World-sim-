@@ -33,7 +33,8 @@ layer's reference renderer: offline, CPU, deterministic.
 - **Metals**: Cook–Torrance microfacet BRDF with the GGX distribution and
   separable Smith masking (Walter et al. 2007), exact complex Fresnel
   reflectance from n + i k (Johnson & Christy 1972 for gold).
-- **Water**: smooth free surface with unpolarised Fresnel reflectance and
+- **Water**: free surface whose facet normals come from the wind-wave
+  field (`docs/models/wind-waves.md`), with unpolarised Fresnel reflectance and
   Snell refraction; radiance scales by (n₁/n₂)² across it; index from
   IAPWS R9-97 evaluated at the IAPWS-95 density at (T, p); Beer–Lambert
   absorption a(λ) of pure water (Pope & Fry 1997) in the volume.
@@ -140,10 +141,9 @@ PCG32 seeded by pixel index, so images do not depend on the thread count.
   dark near the horizon and twilight lacks the ozone blue; the Sun's colour
   at low elevation misses aerosol reddening. Next: OPAC/Ångström aerosols,
   O₃ Chappuis band, and multiple scattering (e.g. precomputed transport).
-- **The river surface is flat and still**: the engine has no free-surface
-  river flow yet. When the fluids crate offers a shallow-water or
-  free-surface solver, its height field becomes the water mesh; until then
-  nothing moves (no invented waves).
+- **The river has wind waves but no current** (`docs/models/wind-waves.md`):
+  the planar shallow-water solver of the fluids crate is not connected yet.
+  Its depth and velocity will set the mean surface and Doppler-shift the waves.
 - **Pure water only**: real rivers carry sediment and phytoplankton that
   scatter and absorb; no scattering in the water volume.
 - **Caustics through specular chains** after a diffuse bounce (sunlight

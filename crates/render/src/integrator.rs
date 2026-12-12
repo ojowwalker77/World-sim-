@@ -89,7 +89,7 @@ impl Scene {
             let tri = &self.bvh.triangles[hit.triangle];
             let p = ray.origin + ray.dir * hit.t;
             if let Some(w) = in_water {
-                if let Material::Water(water) = &self.materials[w] {
+                if let Material::Water { water, .. } = &self.materials[w] {
                     for j in 0..HERO {
                         beta[j] *= (-water.absorption.at(lambdas[j]) * hit.t).exp();
                     }
@@ -158,9 +158,32 @@ impl Scene {
                         dir: ray.dir.reflect(n),
                     };
                 }
-                Material::Water(water) => {
+                Material::Water { water, waves } => {
+                    // Mean surface: geometric normal (up). Facet normal from
+                    // the wave slopes at the hit point.
                     let entering = ray.dir.dot(ng) < 0.0;
-                    let cos_i = ray.dir.dot(n).abs();
+                    let up = if entering { ng } else { -ng };
+                    let mut m = match waves {
+                        Some(w) => {
+                            let (sx, sz) = w.slope_sample(p.x, p.z, rng);
+                            let f = Vec3::new(-sx, 1.0, -sz).normalize();
+                            if ng.y >= 0.0 {
+                                f
+                            } else {
+                                -f
+                            }
+                        }
+                        None => ng,
+                    };
+                    if !entering {
+                        m = -m;
+                    }
+                    // A facet turned away from the ray is hidden behind its
+                    // neighbours: fall back to the mean surface.
+                    if ray.dir.dot(m) >= 0.0 {
+                        m = up;
+                    }
+                    let cos_i = -ray.dir.dot(m);
                     let eta: [f64; HERO] = lambdas.map(|l| water.refractive_index.at(l));
                     let f = |j: usize| {
                         if entering {
@@ -170,13 +193,25 @@ impl Scene {
                         }
                     };
                     let fr: [f64; HERO] = [f(0), f(1), f(2), f(3)];
+                    // Leaving direction pushed back to the right side of the
+                    // mean plane: a ray a facet sends into the surface
+                    // meets it again; it is mirrored in the mean plane
+                    // (second reflection at near-grazing incidence).
+                    let keep_side = |d: Vec3, side: Vec3| {
+                        if d.dot(side) > 0.0 {
+                            d
+                        } else {
+                            (d - side * (2.0 * d.dot(side))).normalize()
+                        }
+                    };
                     if rng.uniform() < fr[0] {
                         for j in 0..HERO {
                             beta[j] *= fr[j] / fr[0];
                         }
+                        let dir = keep_side(ray.dir.reflect(m), up);
                         ray = Ray {
-                            origin: p + n * EPS,
-                            dir: ray.dir.reflect(n),
+                            origin: p + up * EPS,
+                            dir,
                         };
                     } else {
                         // Refraction disperses: keep the hero wavelength only.
@@ -188,7 +223,8 @@ impl Scene {
                         let r = n1 / n2;
                         let sin2_t = r * r * (1.0 - cos_i * cos_i);
                         let cos_t = (1.0 - sin2_t).sqrt();
-                        let dir = (ray.dir * r + n * (r * cos_i - cos_t)).normalize();
+                        let dir =
+                            keep_side((ray.dir * r + m * (r * cos_i - cos_t)).normalize(), -up);
                         beta[0] *= r * r;
                         if !collapsed {
                             beta[0] *= HERO as f64;
@@ -196,7 +232,7 @@ impl Scene {
                             collapsed = true;
                         }
                         ray = Ray {
-                            origin: p - n * EPS,
+                            origin: p - up * EPS,
                             dir,
                         };
                         in_water = if entering {
@@ -261,7 +297,7 @@ impl Scene {
                 out
             }
             Some(w) => {
-                let Material::Water(water) = &self.materials[w] else {
+                let Material::Water { water, .. } = &self.materials[w] else {
                     return [0.0; HERO];
                 };
                 // The beam inside the water, refracted at the hero λ through
