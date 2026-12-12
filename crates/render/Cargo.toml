@@ -10,6 +10,7 @@ license.workspace = true
 num-complex = "0.4"
 png = "0.18"
 worldsim-constants.workspace = true
+worldsim-fluids = { path = "../fluids" }
 worldsim-radiation = { path = "../radiation" }
 worldsim-thermo = { path = "../thermo" }
 worldsim-units.workspace = true

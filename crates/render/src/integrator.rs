@@ -158,22 +158,34 @@ impl Scene {
                         dir: ray.dir.reflect(n),
                     };
                 }
-                Material::Water { water, waves } => {
-                    // Mean surface: geometric normal (up). Facet normal from
-                    // the wave slopes at the hit point.
+                Material::Water { water, waves, flow } => {
+                    // Mean surface: geometric normal (up), tilted by the
+                    // river's surface slope ∇η from the flow solver. Facet
+                    // normal: the wave slopes added to it (the surface is
+                    // η + ζ, so its slopes add).
                     let entering = ray.dir.dot(ng) < 0.0;
                     let up = if entering { ng } else { -ng };
-                    let mut m = match waves {
-                        Some(w) => {
-                            let (sx, sz) = w.slope_sample(p.x, p.z, rng);
-                            let f = Vec3::new(-sx, 1.0, -sz).normalize();
-                            if ng.y >= 0.0 {
-                                f
-                            } else {
-                                -f
-                            }
+                    let (mut sx, mut sz) = (0.0, 0.0);
+                    if let Some(s) = flow.as_ref().and_then(|f| f.sample(p.x, p.z)) {
+                        if s.wet {
+                            (sx, sz) = (s.surface_gradient[0], s.surface_gradient[1]);
                         }
-                        None => ng,
+                    }
+                    let mean_slopes = (sx, sz);
+                    if let Some(w) = waves {
+                        let (wx, wz) = w.slope_sample(p.x, p.z, rng);
+                        sx += wx;
+                        sz += wz;
+                    }
+                    let mut m = if waves.is_some() || mean_slopes != (0.0, 0.0) {
+                        let f = Vec3::new(-sx, 1.0, -sz).normalize();
+                        if ng.y >= 0.0 {
+                            f
+                        } else {
+                            -f
+                        }
+                    } else {
+                        ng
                     };
                     if !entering {
                         m = -m;

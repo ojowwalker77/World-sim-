@@ -379,6 +379,7 @@ dependencies = [
  "num-complex",
  "png",
  "worldsim-constants",
+ "worldsim-fluids",
  "worldsim-radiation",
  "worldsim-thermo",
  "worldsim-units",

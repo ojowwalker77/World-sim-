@@ -308,6 +308,23 @@ impl WaveField {
     /// samples (n a power of two), wind blowing toward unit (wx, wz), from
     /// random amplitudes and phases seeded by `seed` (fixed in time).
     pub fn new(sea: &WindSea, size: f64, n: usize, wind: (f64, f64), t: f64, seed: u64) -> Self {
+        Self::on_current(sea, size, n, wind, (0.0, 0.0), t, seed)
+    }
+
+    /// As [`WaveField::new`], on water moving with uniform surface current
+    /// `current` (m s⁻¹, x and z): each wave is advected by the current, so
+    /// its phase turns at the Doppler-shifted frequency ω(k) + k·U
+    /// (Phillips 1977 §3.6). `sea` describes the waves relative to the
+    /// water (its wind should be the wind relative to the current).
+    pub fn on_current(
+        sea: &WindSea,
+        size: f64,
+        n: usize,
+        wind: (f64, f64),
+        current: (f64, f64),
+        t: f64,
+        seed: u64,
+    ) -> Self {
         assert!(n.is_power_of_two() && n >= 8);
         let spec = sea.spectrum();
         let dk = 2.0 * PI / size;
@@ -340,7 +357,8 @@ impl WaveField {
                 let var = psi * dk * dk;
                 let amp = (var / 2.0).sqrt();
                 let h0 = Complex64::new(g1 * amp, g2 * amp);
-                let h = h0 * Complex64::from_polar(1.0, -sea.omega(k) * t);
+                let omega = sea.omega(k) + kx * current.0 + kz * current.1;
+                let h = h0 * Complex64::from_polar(1.0, -omega * t);
                 // Slope components of this travelling wave (both modes).
                 let cross = (-kx * wind.1 + kz * wind.0) / k;
                 res_u += 2.0 * var * (along / k * k).powi(2);

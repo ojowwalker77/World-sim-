@@ -44,8 +44,11 @@ layer's reference renderer: offline, CPU, deterministic.
 - **Metals**: Cook–Torrance microfacet BRDF with the GGX distribution and
   separable Smith masking (Walter et al. 2007), exact complex Fresnel
   reflectance from n + i k (Johnson & Christy 1972 for gold).
-- **Water**: free surface whose facet normals come from the wind-wave
-  field (`docs/models/wind-waves.md`), with unpolarised Fresnel reflectance and
+- **Water**: free surface whose facet normals come from the river's
+  surface slope ∇η (the fluids crate's shallow-water solver,
+  `docs/models/shallow-water-planar.md`, run to steady state through the
+  channel and around the bridge piers) plus the wind-wave slopes
+  (`docs/models/wind-waves.md`): n ∝ (−∂(η+ζ)/∂x, 1, −∂(η+ζ)/∂z), with unpolarised Fresnel reflectance and
   Snell refraction; radiance scales by (n₁/n₂)² across it; index from
   IAPWS R9-97 evaluated at the IAPWS-95 density at (T, p); Beer–Lambert
   absorption a(λ) of pure water (Pope & Fry 1997) in the volume.
@@ -94,6 +97,8 @@ layer's reference renderer: offline, CPU, deterministic.
 - C. F. Bohren & D. R. Huffman, *Absorption and Scattering of Light by Small Particles*, Wiley (1983), Appendix A (BHMIE).
 - W. J. Wiscombe, "Improved Mie scattering algorithms", Appl. Opt. 19, 1505 (1980).
 - S. Prahl, miepython 3.4.0 (oracle only, `tools/oracles/render_optics.py`).
+- V. T. Chow, *Open-Channel Hydraulics*, McGraw-Hill (1959), Table 5-6 (Manning n), §17-6 (bridge piers).
+- O. M. Phillips, *The Dynamics of the Upper Ocean*, 2nd ed., CUP (1977), §3.6 (waves on a current).
 - M. O'Neill, PCG random number generators, HMC-CS-2014-0905.
 
 ## Parameters
@@ -157,6 +162,9 @@ PCG32 seeded by pixel index, so images do not depend on the thread count.
 | Furnace: convex Lambertian ρ = 1, 0.5, 0.18 | ρ L | 4 σ | pass |
 | Furnace: lossless water slab over white floor | L | 3 % (finite floor) | pass |
 | Monte Carlo convergence | order 0.5 | ± 0.12 | pass |
+| River flow: discharge through 4 sections | Q (mass conservation) | 1 % | pass |
+| River flow settled after 900 s | surface change 600→900 s | 2 mm | pass |
+| Bridge afflux | d'Aubuisson (K = 0.9, Chow 1959 §17-6) | 1–3× | pass (1.5×) |
 | Determinism across thread counts | bitwise | exact | pass |
 
 ## Known limitations
@@ -170,9 +178,16 @@ PCG32 seeded by pixel index, so images do not depend on the thread count.
 - **Aerosol is not yet driven by the engine**: τ(440), type and scale
   height are scene inputs; they should come from the atmosphere model's
   boundary-layer height and an aerosol tracer when one exists.
-- **The river has wind waves but no current** (`docs/models/wind-waves.md`):
-  the planar shallow-water solver of the fluids crate is not connected yet.
-  Its depth and velocity will set the mean surface and Doppler-shift the waves.
+- **River surface height is drawn level**: the flow's surface slope tilts
+  the normals, but the water mesh stays at the layout's level (the solver's
+  surface differs from it by a few cm, sub-pixel at 1:1000). The flow
+  solver has no turbulence closure, so pier wakes come from numerical
+  viscosity; its afflux at the bridge is 1.5× d'Aubuisson's estimate.
+  Discharge (170 m³/s) and Manning n (0.03) are scene inputs, as is the
+  flow direction (west to east).
+- **Waves feel only the mean current**: one wave field for the river,
+  Doppler-shifted by and grown under the wind relative to the reach-mean
+  current; no wave–current refraction or blocking near the piers.
 - **Pure water only**: real rivers carry sediment and phytoplankton that
   scatter and absorb; no scattering in the water volume.
 - **Caustics through specular chains** after a diffuse bounce (sunlight
