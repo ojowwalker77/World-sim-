@@ -326,6 +326,7 @@ dependencies = [
  "worldsim-constants",
  "worldsim-fluids",
  "worldsim-integrate",
+ "worldsim-radiation",
  "worldsim-solids",
  "worldsim-thermo",
  "worldsim-units",

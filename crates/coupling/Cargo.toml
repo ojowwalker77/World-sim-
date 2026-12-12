@@ -17,6 +17,7 @@ worldsim-integrate.workspace = true
 
 [dev-dependencies]
 worldsim-verify.workspace = true
+worldsim-radiation = { path = "../radiation" }
 
 [lints]
 workspace = true

@@ -1002,6 +1002,11 @@ impl PrimitiveEquations {
         (0..=k).map(|i| i as f64 / k as f64).collect()
     }
 
+    /// The planet (radius, rotation, gravity).
+    pub fn planet(&self) -> Planet {
+        self.planet
+    }
+
     /// Number of layers.
     pub fn levels(&self) -> usize {
         self.dsig.len()
