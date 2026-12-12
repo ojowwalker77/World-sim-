@@ -19,6 +19,7 @@
 //! - [`lineshape`]: Faddeeva function, Voigt, Doppler and Lorentz profiles.
 //! - [`lbl`]: line-by-line absorption cross sections.
 //! - [`continuum`]: the MT_CKD 4.3 water-vapour continuum.
+//! - [`continua`]: the MT_CKD 4.3 CO₂, O₃, O₂ and N₂ continua.
 //! - [`quadrature`]: Gauss–Legendre rules.
 //!
 //! Gas absorption (line-by-line reference here, a k-distribution next)
@@ -28,6 +29,7 @@
 //! `docs/models/gas-absorption.md`.
 
 pub mod column;
+pub mod continua;
 pub mod continuum;
 pub mod hitran;
 pub mod lbl;
