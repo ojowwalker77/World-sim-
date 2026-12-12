@@ -1,0 +1,146 @@
+# Model card: surface energy balance (land column and slab ocean)
+
+## Summary
+The lower boundary of the atmosphere (`worldsim_coupling::surface`): for
+each surface column, the skin temperature that balances absorbed
+radiation, emitted long-wave, the turbulent sensible and latent heat
+fluxes and the heat taken up below, over land (a massless skin on a soil
+heat-conduction column) and over ocean (a well-mixed TEOS-10 seawater
+mixed layer, the "slab ocean"). It hands the atmosphere the skin state
+before its step and takes back the fluxes after it, so energy and water
+balance exactly across the interface.
+
+## Governing equations
+Fluxes positive upward, radiation positive downward, SI units.
+
+Land skin (no heat capacity) on a soil column, Fourier conduction
+(Carslaw & Jaeger §1.6; as in `conduction.rs`):
+
+```
+(1 − α) SW↓ + ε (LW↓ − σ T_s⁴) − H(T_s) − L E(T_s) − G = 0
+C(z) ∂T/∂t = ∂/∂z (k(z) ∂T/∂z),   T(0, t) = T_s,   −k ∂T/∂z |bottom = Q_geo
+```
+
+Slab ocean of mass M per unit area, Absolute Salinity S_A, Conservative
+Temperature Θ (TEOS-10: potential enthalpy h⁰ = c_p0 Θ, so M c_p0 Θ is the
+conserved heat content):
+
+```
+M c_p0 dΘ/dt = (1 − α) SW↓ + ε (LW↓ − σ T_s⁴) − H − L E − L_f S + Q
+dM/dt = P − E,   d(M S_A)/dt = 0,   T_s = t(S_A, Θ, p = 101 325 Pa)
+```
+
+Turbulent fluxes come from the atmosphere (its Monin–Obukhov scheme),
+evaluated at the skin state it was shown (H⁰, E⁰), with derivatives at
+frozen transfer coefficients:
+
+```
+H(T_s) = H⁰ + ∂H/∂T_s (T_s − T_s⁰)
+E(T_s) = E⁰ + ∂E/∂q_s ∂q_s/∂T_s (T_s − T_s⁰)
+```
+
+Surface humidity: land q_s = β q_sat(T_s, p) (wetness β ∈ [0, 1]), q_sat
+over liquid above the triple point and over ice below, with the
+enhancement factor (`worldsim_thermo::humid_air`). Ocean: vapour pressure
+over seawater e = a_W f e_s(T_s), with the activity of water
+
+```
+a_W = exp[(μ_W(S_A, T, p) − μ_W(0, T, p)) / (R_W T)] = exp[(g^S − S_A g^S_S) / (R_W T)],   R_W = R/M_W,
+```
+
+from the TEOS-10 Gibbs function (μ_W = g − S_A g_S; equal chemical
+potential of water in seawater and in its ideal vapour). a_W ≈ 0.9815 at
+S_A = 35 g/kg. L is the latent heat of vaporisation (sublimation below
+the triple point) by Clausius–Clapeyron at the skin temperature
+(`humid_air::latent_heat_*`).
+
+Exchange: the atmosphere already took H⁰ and E⁰; the surface returns
+(H − H⁰, E − E⁰), which the atmosphere applies in its next step.
+
+## Sources
+- H. S. Carslaw, J. C. Jaeger, *Conduction of Heat in Solids*, 2nd ed.,
+  OUP 1959 (Fourier conduction, as in `conduction.rs`).
+- C. S. Bretherton, Atm S 547 Boundary Layer Meteorology, lecture 10,
+  "Surface energy balance (Garratt 5.1–5.2)",
+  https://atmos.uw.edu/academics/classes/2013Q2/547/lect10.pdf (read
+  2026-12-12): surface energy balance; periodic soil temperature
+  T = T̄ + Re[A e^{−(1+i)z/D} e^{iωt}], D = (2κ/ω)^½, ground flux leading
+  the surface temperature by one-eighth of a cycle; moist soil
+  κ ≈ 0.8 × 10⁻⁶ m² s⁻¹.
+- IOC, SCOR and IAPSO, *The international thermodynamic equation of
+  seawater – 2010*, Manuals and Guides No. 56 (TEOS-10; as cited by
+  GSW-Python 3.6.23): Gibbs function, Conservative Temperature, μ_W.
+  Implemented in `worldsim_thermo::seawater` (model card
+  `seawater-teos10.md`).
+- Oracle: GSW-Python 3.6.23 (`gsw.chem_potential_water_t_exact`,
+  `gsw.t_from_CT`), `tools/oracles/surface_gsw.py`, fixture
+  `crates/coupling/tests/data/surface_gsw.txt`.
+
+## Parameters
+| Symbol | Meaning | Value | Unit | Uncertainty | Source |
+| --- | --- | --- | --- | --- | --- |
+| σ | Stefan–Boltzmann constant | 2π⁵k⁴/(15h³c²) | W m⁻² K⁻⁴ | exact | CODATA 2022 (`worldsim-constants`) |
+| c_p0 | TEOS-10 heat capacity of potential enthalpy | 3991.86795711963 | J kg⁻¹ K⁻¹ | exact by definition | TEOS-10 |
+| R, M_W | molar gas constant, molar mass of water | N_A k; 0.018015268 | J mol⁻¹ K⁻¹; kg mol⁻¹ | exact; IAPWS | CODATA 2022; IAPWS-95 |
+| α, ε, β, depth, k, C | albedo, emissivity, wetness, slab depth, soil properties | inputs | – | – | supplied per column by the caller |
+
+The model has no tuned constants. Albedo, emissivity, wetness, slab depth
+and soil properties are inputs describing the surface.
+
+## Validity range
+Skin temperatures within the ranges of the thermodynamic functions (humid
+air 123 K–critical for liquid, ice down to 50 K; TEOS-10 seawater
+261–353 K, S_A ≤ 0.12). The slab stops with `SurfaceError::Freezing` at
+the TEOS-10 freezing point, because sea ice is not modelled yet. Soil does
+not freeze (no latent heat of soil water) and holds a fixed water content.
+
+## Conserved quantities
+- Every step the skin balance closes: absorbed SW + net LW − H − L E =
+  heat into soil or slab, to ~1e-10 W m⁻².
+- Soil: Σ C_i T_i changes by exactly the heat that crossed the skin and the
+  bottom (finite-volume telescoping), to round-off of the heat content.
+- Slab: M¹ c_p0 (Θ¹ − Θ⁰) = Δt × net flux exactly (the increment is the
+  unknown, so no cancellation); salt M S_A is constant bit for bit; mass
+  changes by exactly Δt (P − E). Fresh water arrives or leaves at the
+  slab's own Θ, so it carries no sensible heat of its own; snow melts first
+  (L_f S taken from the slab).
+- With the returned correction, the atmosphere's totals of H and E equal
+  the surface's.
+
+## Numerical method
+Backward Euler for the whole surface step (L-stable: the massless skin
+makes the land system stiff). Land: the soil step is linear in T_s, so the
+heat into the soil is affine in T_s; Newton on the scalar skin balance
+(with σT_s⁴ exact), re-linearised about each iterate, then one final soil
+solve (tridiagonal). Slab: Newton on the Θ increment with the in-situ
+temperature evaluated exactly, iterated with the mass change from the
+corrected evaporation to a fixed point. First order in time, second order
+in space for the soil column.
+
+## Verification
+Tolerances fixed before the comparison runs.
+
+| Test | Reference | Tolerance | Status |
+| --- | --- | --- | --- |
+| Water activity a_W, S_A 5–40 g/kg, −1.5–32 °C | GSW-Python μ_W | 1e-10 relative | pass (1e-16) |
+| In-situ T from Θ | GSW-Python `t_from_CT` | 1e-8 K | pass |
+| Land skin, linear periodic balance on semi-infinite soil (ε = 0, H = h ΔT, F̄ = F₁ = 200 W m⁻², h = 20 W m⁻² K⁻¹, κ = 0.8e-6 m² s⁻¹) | exact T_s = T̄ + Re[F₁ e^{iωt}/(h + k(1+i)/D)] | error < ωΔt of the amplitude; order 1 in Δt | pass (5.58, 2.80, 1.40 % at Δt = 1800, 900, 450 s; order 0.998, 0.999) |
+| Land skin balance and soil heat budget | exact bookkeeping | 1e-9 W m⁻²; 1e-12 of heat content | pass (1e-10; 4e-13) |
+| Wet land, two days with radiation and bulk fluxes | implicit correction = derivative × ΔT_s; budget closed | 1e-9 W m⁻² | pass |
+| 50 m slab, annual linear periodic cycle | exact T_s = T̄ + Re[F₁ e^{iωt}/(h + iωMc_p0/s)] | error < ωΔt of the amplitude | pass (0.35 %, ωΔt = 1.7 %) |
+| L_f at the triple point | 333.4 kJ/kg (`ice-ih.md`) | 0.1 kJ/kg | pass (333.44) |
+| Slab with rain, snow and evaporation, five days | salt, mass, heat budgets | salt exact; mass 1e-9 kg m⁻²; heat 1e-12 | pass |
+
+## Known limitations
+- No sea ice, snow cover, frozen soil or soil hydrology (wetness is a fixed
+  input); the water thread's ice/water equilibrium will enable these.
+- Soil thermal properties are inputs: no pedotransfer model (e.g.
+  Johansen-type conductivity from texture and water content) yet.
+- No ocean cool skin or diurnal warm layer: the slab's surface is its bulk
+  temperature. No ocean dynamics beyond a prescribed Q flux.
+- Rain and snow carry no sensible heat of their own; snowfall on the
+  ocean melts with L_f at the triple point (IAPWS-95 liquid minus IAPWS-06
+  ice enthalpy, 333.44 kJ/kg), not at its own temperature. Land
+  ignores precipitation (no hydrology or snow pack yet).
+- First order in time (backward Euler), the price of stability for a
+  massless skin.

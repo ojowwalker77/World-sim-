@@ -123,6 +123,13 @@ the atmosphere. Checked against exact IAPWS-95/IAPWS-06 equilibria and
 ASHRAE RP-1485 (enhancement factor within 1.5e-4 at 1 atm). Model card
 `docs/models/humid-air.md`.
 
+Freeze/thaw in flow cells (`worldsim-thermo::sea_ice`): the equilibrium of
+water or seawater with ice Ih from (pressure, bulk enthalpy, bulk salinity):
+temperature, brine fraction and brine salinity, with analytic derivatives
+for implicit solvers. Matches the official GSW frazil check values to
+2e-12 K and agrees with IAPWS-95 for pure water to 1.3e-5 K. Model card
+`docs/models/sea-ice-equilibrium.md`.
+
 **Radiation, part 1** (`worldsim-radiation`)
 
 Sunlight and heat radiation in an atmospheric column: Planck emission from the
@@ -136,6 +143,12 @@ direct numerical solution to 10⁻¹⁰). The column driver gives heating rates
 that close the energy budget to rounding, the interface for the atmosphere
 core. Gas absorption from HITRAN comes next. Model card
 `docs/models/radiative-transfer.md`.
+
+Gas absorption, line by line (`worldsim_radiation::{hitran, lineshape, lbl}`):
+HITRAN line parameters with TIPS-2025 partition sums, a Faddeeva/Voigt
+function within 2·10⁻¹⁴ of 40-digit mpmath (and accurate to the far line
+wings), and cross sections that match the HITRAN reference code HAPI to its
+own Voigt accuracy. Model card `docs/models/gas-absorption.md`.
 
 Next: **M2b** rigid-body rotation (Euler's equations), and water follow-ups:
 an ice-aware (ρ, u) equilibrium for freezing flow cells.
@@ -253,3 +266,28 @@ first half of reacting flow). Gate: matches Cantera 3.2 on 13 species,
 91 diffusion pairs and burned/unburned mixtures within 0.5 %, and measured
 reference correlations for N2, O2, Ar, H2, CO2, CH4 within 6–8 %. Model
 card: `docs/models/gas-transport.md`.
+
+**M7d Laminar premixed flame** (`worldsim-coupling::flame`)
+
+A freely propagating one-dimensional flame: GRI-Mech 3.0 kinetics and
+thermochemistry, mixture-averaged transport and low-Mach ideal-gas flow
+solved together, with the burning velocity as the eigenvalue (damped
+Newton with time-stepping fallback, adaptive grid). Gate: stoichiometric
+hydrogen/air at 300 K and 1 atm burns at 2.342 m/s against Cantera
+FreeFlame's 2.332 m/s on the same data and grid criteria (0.45 %, the gap
+shrinking with refinement); elements conserved through the flame to 1e-13.
+Model card: `docs/models/premixed-flame.md`.
+
+**M7e Surface energy balance** (`worldsim-coupling::surface`)
+
+The ground and the sea under the atmosphere: a land skin on a soil
+heat-conduction column and a TEOS-10 seawater slab ocean, each solving its
+energy balance (sunlight, long-wave, sensible and latent heat, storage)
+implicitly against the fluxes the atmosphere hands it, and returning the
+corrections so energy and water balance exactly on both sides. Evaporation
+over the sea uses the TEOS-10 activity of water in seawater (0.9815 at
+35 g/kg, matching GSW to 1e-16). Gates: the land skin follows the exact
+periodic surface-energy-balance solution on a semi-infinite soil at first
+order in time; a 50 m slab follows its exact annual cycle within 0.35 %;
+salt, water and heat budgets close to round-off. Model card:
+`docs/models/surface-energy-balance.md`.

@@ -54,8 +54,9 @@ M(t) = 2λ√(D_l t), D = ρk/c_p, λ from the Stefan condition
   al., *Data in Brief* 36 (2021) 107079, doi:10.1016/j.dib.2021.107079
   (deviations mostly within 10 %). Read 2026-12-11.
 - Liquid conductivity: IAPWS R15-11 (M. L. Huber et al., *J. Phys. Chem.
-  Ref. Data* 41 (2012) 033102) evaluated by CoolProp 8.1.0 at the
-  101 325 Pa melting point: 0.555 656 W m⁻¹ K⁻¹. CoolProp's R15-11
+  Ref. Data* 41 (2012) 033102), `worldsim_thermo::transport`, at the
+  IAPWS-95 liquid density; at the 101 325 Pa melting point
+  0.555 656 W m⁻¹ K⁻¹, the value CoolProp 8.1.0 gives too. CoolProp's R15-11
   reproduces the release's check values (298.15 K, 998 kg m⁻³:
   0.607 712 868; 298.15 K, 1200 kg m⁻³: 0.799 038 144; 873.15 K,
   ρ → 0: 0.079 103 466 W m⁻¹ K⁻¹) to 9 digits.
@@ -70,7 +71,7 @@ Values the engine computes at 101 325 Pa (printed by the tests):
 | ρ_s, ρ_l | at T_m | 916.721, 999.843 | kg m⁻³ | same |
 | c_s, c_l | at T_m | 2096.7, 4219.4 | J kg⁻¹ K⁻¹ | same |
 | k_s | at T_m | 2.2405 | W m⁻¹ K⁻¹ | 612/T |
-| k_l | at T_m, held constant | 0.555 656 | W m⁻¹ K⁻¹ | R15-11 |
+| k_l | at T_m (T-dependent in the full model) | 0.555 656 | W m⁻¹ K⁻¹ | R15-11 |
 
 ## Validity range
 - 1-D, fixed pressure, conduction only. For water melted from below this
@@ -78,9 +79,8 @@ Values the engine computes at 101 325 Pa (printed by the tests):
   at or below the density maximum (≈ 4 °C at 1 atm). The test checks with
   IAPWS-95 that ρ_l rises monotonically from T_m to the wall temperature.
   Above it the melt convects and a coupled fluid model is required.
-- `IceWater` is limited to 101 325 Pa until liquid conductivity (R15-11)
-  lands in `worldsim-thermo`; liquid k is held at its T_m value (R15-11
-  rises 1.4 % from 0 to 4 °C).
+- `IceWater` works at any pressure inside the IAPWS-06/IAPWS-95 ranges;
+  the tests run at 101 325 Pa.
 - Pure substance (no salt: sea ice needs TEOS-10 and a mushy-layer model).
 - No supercooling or nucleation kinetics: phase is set by equilibrium.
 
@@ -107,7 +107,7 @@ Pre-registered tolerances (set before the runs; see the note below).
 | Melt layer stably stratified, T_m → 277.15 K | IAPWS-95 density | monotone increasing | pass |
 | Ice −10 °C, wall +4 °C, 1 h → 6 h, linearised IAPWS properties, 4 grids (2 → 0.25 kg m⁻²) | Neumann solution in mass coordinates, M(6 h) = 12.322 kg m⁻² (λ = 0.11553) | front order 1 ± 0.3; finest grid front < 0.5 %, temperature < 0.01 K | pass (front errors 0.270, 0.139, 0.078, 0.037 kg m⁻²; 0.30 % at finest) |
 | Energy, every grid | exact conservation | 1e-12 of inventory | pass |
-| Full IAPWS properties (T-dependent ice c_p, k, ρ; liquid c_p, ρ) vs linearised, same grid | linearised result | 2 % | pass (−0.04 %) |
+| Full IAPWS properties (T-dependent ice c_p, k, ρ; liquid c_p, ρ, k) vs linearised, same grid | linearised result | 2 % | pass (+0.47 %; −0.04 % before liquid k became T-dependent) |
 | Column thickness shrinks on melting | ρ_l > ρ_s | qualitative | pass |
 | Melting point, enthalpy of fusion, densities at 101 325 Pa | IAPWS-06 check values (T_m 273.152 519 K, ρ_ice 916.72) | 1e-5 K, 0.05 kg m⁻³ | pass |
 
@@ -122,5 +122,4 @@ linearised vs full properties); the 2 % tolerance was not changed.
   h) is the follow-up for fine grids and long runs.
 - 1-D only; multi-dimensional phase change will couple to the FEM solids
   and the Boussinesq fluid (melt convection above 4 °C).
-- Liquid conductivity constant until `worldsim_thermo::transport` (IAPWS
-  R15-11) lands; ice conductivity from an empirical fit (~10 %).
+- Ice conductivity from an empirical fit (~10 %).

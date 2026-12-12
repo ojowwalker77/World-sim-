@@ -1,0 +1,212 @@
+# Model card: gas absorption, continuum and solar spectrum
+
+## Summary
+Absorption of radiation by atmospheric gases computed line by line from
+spectroscopic line parameters in the HITRAN conventions
+(`worldsim_radiation::{hitran, lineshape, lbl}`). This is the reference
+calculation: fast gas optics (a k-distribution) are built from it and
+verified against it. Part 2a provided the line-by-line machinery. Part 2b
+adds the MT_CKD 4.3 water-vapour continuum (`continuum`), the TSIS-1
+solar reference spectrum (`solar_spectrum`) and the tooling that fetches
+HITRAN2024 line lists with recorded hashes. Part 2c adds the other
+continua of MT_CKD 4.3 (`continua`): CO₂, collision-induced O₂ and N₂
+bands, the O₂ Herzberg and far-UV continua and the O₃ Chappuis,
+Hartley–Huggins and Hartley bands.
+
+## Governing equations
+Cross section per molecule of a gas, at wavenumber ν:
+σ(ν) = Σᵢ Sᵢ(T) g_V(ν − ν*ᵢ; α_D,i, γ_L,i)
+
+- Line intensity:
+  S(T) = S(T_ref) · Q(T_ref)/Q(T) · e^{−c₂E″/T}/e^{−c₂E″/T_ref} · (1 − e^{−c₂ν/T})/(1 − e^{−c₂ν/T_ref}),
+  with T_ref = 296 K.
+- Lorentz half width: γ_L = (T_ref/T)^{n_air} [γ_air (p − p_s) + γ_self p_s].
+- Line centre: ν* = ν + δ_air (p − p_s).
+- Doppler half width: α_D = (ν/c) √(2RT ln 2 / M).
+- Voigt profile: g_V(Δ) = √(ln2/π)/α_D · Re w(z), with
+  z = √(ln2)(Δ + iγ_L)/α_D and w the Faddeeva function.
+- Wings: each line is evaluated within ±25 cm⁻¹ of its centre. For water
+  vapour the profile value at 25 cm⁻¹ is subtracted inside the cut (the
+  "pedestal"), the convention that defines the MT_CKD continuum.
+
+| Symbol | Meaning | SI unit |
+| --- | --- | --- |
+| ν, ν* | line position, pressure-shifted position | m⁻¹ |
+| S | line intensity per molecule of the gas (natural isotopic mix) | m |
+| E″ | lower-state energy | m⁻¹ |
+| γ_air, γ_self, δ_air | broadening and shift coefficients at 296 K | m⁻¹ Pa⁻¹ |
+| n_air | temperature exponent of γ | 1 |
+| Q | total internal partition sum | 1 |
+| p, p_s | total pressure, partial pressure of the absorber | Pa |
+| M | molar mass of the isotopologue | kg mol⁻¹ |
+| σ | absorption cross section | m² |
+
+Water-vapour continuum (MT_CKD 4.3), cross section per water molecule at
+mole fraction x = p_w/p:
+- σ_self = C_s(ν) (T_ref/T)^{n(ν)} x (p/p_ref)(T_ref/T) R(ν, T)
+- σ_foreign = C_f(ν) (1 − x) (p/p_ref)(T_ref/T) R(ν, T)
+- R(ν, T) = ν tanh(c₂ν/2T), the radiation term.
+- C_s, C_f, n are tabulated every 10 cm⁻¹ (−20 to 20 000 cm⁻¹); σ is formed
+  on the nodes and interpolated with LBLRTM's four-point `XINT` (cubic
+  Hermite with central-difference slopes), as MT_CKD's own code does.
+
+Other continua (`continua`), optical depth along a path with column
+amounts W (molecules cm⁻²), ρ/ρ₀ = (p/1013 hPa)(296 K/T), amagat
+a = (p/1013 hPa)(273 K/T), x_i = W_i/W_total and "N₂" = everything not
+H₂O or O₂ (LBLRTM's convention):
+- CO₂: τ = f(ν) χ(ν) (T/246 K)^{n(ν)} W_CO₂ 10⁻²⁰ ρ/ρ₀ R; χ on 2000–2998
+  cm⁻¹, n on the 2386–2434 cm⁻¹ band head.
+- O₃ Chappuis: τ = [X + (Y + Z ΔT) ΔT]/ν · W_O₃ 10⁻²⁰ R, ΔT = T − 273.15 K;
+  Hartley–Huggins: S₀/ν (1 + c₁ΔT + c₂ΔT²) W_O₃ 10⁻²⁰ R; Hartley (≥ 40 800
+  cm⁻¹): S/ν W_O₃ R.
+- O₂: fundamental (1340–1850) 10²⁰/L · x(ν) e^{θ(ν)(1/296 − 1/T)}/ν ·
+  W_O₂ 10⁻²⁰ a R; 1.27 µm: S/ν (W_O₂/L) a (x_O₂/0.446 + 0.3x_N₂/0.446 +
+  x_H₂O) R; 1.06 µm: two damped Lorentzians (9375, 9439 cm⁻¹) ·
+  x_O₂/0.209 · W_O₂ 10⁻²⁰ ρ/ρ₀ R; A band: S/ν (W_O₂/L) a R; visible:
+  S/ν · x_O₂ W_O₂ 10⁻²⁰ a R / [L 10⁻²⁰ (55·273/296)² 89.5]; Herzberg:
+  H(ν)(1 + 0.83 (p/1013 hPa)(273.16 K/T))/ν · W_O₂ 10⁻²⁰ R; far UV: S/ν
+  W_O₂ 10⁻²⁰ R. L = 2.68675·10¹⁹ cm⁻³ (the Loschmidt value the tables are
+  normalised with).
+- N₂: rotational C₂₉₆(C₂₂₀/C₂₉₆)^{(T−296)/(220−296)} (x_N₂ + f_O₂ x_O₂ +
+  x_H₂O) (W_N₂/L) a R; fundamental with 272/228 K interpolation, O₂
+  efficiency 1.294 − 0.4545 T/296 and H₂O efficiency (9/7)a(ν); first
+  overtone S/ν (W_N₂/L) a R.
+- All bands are formed on their table nodes (with R) and interpolated by
+  `XINT`; nodes outside a table are zero.
+
+Solar spectrum: E(λ), mean spectral irradiance at 1 au in 1-nm bins from
+115 nm to 200 µm; band integrals take E constant within each bin, so any
+partition of the spectrum, in λ or ν, sums exactly to the total.
+
+## Sources
+- HITRAN definitions and units, hitran.org/docs/definitions-and-units
+  (read 2026-12-11); Rothman et al., JQSRT 60, 665 (1998).
+- `.par` record layout and isotopologue table: HAPI 1.3.0.0 (hitran-api,
+  MIT licence; Kochanov et al., JQSRT 177, 15 (2016)).
+- Partition sums: TIPS-2025, Gamache et al., JQSRT 345, 109568 (2025),
+  doi:10.1016/j.jqsrt.2025.109568, as distributed in HAPI 1.3.0.0
+  (vendored to `crates/radiation/data/hitran_isotopologues.txt` by
+  `tools/radiation/gen_hitran_metadata.py`). Lagrange interpolation as in
+  the TIPS code.
+- Faddeeva function: Weideman, SIAM J. Numer. Anal. 31, 1497 (1994);
+  Laplace continued fraction for the wings, Gautschi, SIAM J. Numer. Anal.
+  7, 187 (1970).
+- Line wing convention: Clough, Kneizys & Davies, Atmos. Res. 23, 229
+  (1989); Mlawer et al., Phil. Trans. R. Soc. A 370, 2520 (2012).
+- Water-vapour continuum: MT_CKD 4.3, Mlawer et al., Phil. Trans. R. Soc. A
+  370, 2520 (2012), doi:10.1098/rsta.2011.0295; data file
+  `absco-ref_wv-mt-ckd.nc` and code from github.com/AER-RC/MT_CKD (commit
+  679f0a4, 2024-05-08) and AER-RC/LBLRTM (`mt_ckd_h2o_module.f90`, commit
+  a85ac73). Copyright AER Inc., redistributable for research with its
+  notice (kept in the vendored file).
+- Other continua: LBLRTM `contnm.f90` (AER-RC/LBLRTM commit a85ac73,
+  SHA-256 6fbf59aa…), the code of MT_CKD 4.3, with the band references
+  listed in `continua.rs` and in its own `CNTNM.OPTDPT` header (Thibault
+  et al. 1997; Maté et al. 1999; Lafferty et al. 1996; Greenblatt et al.
+  1990; Lu et al. 2010; Shapiro & Gush 1966; Borysow & Frommhold 1986;
+  Boissoles et al. 2003). Tables read from the compiled COMMON blocks by
+  `tools/radiation/dump_contnm.f90`, not re-typed.
+- Solar spectrum: TSIS-1 HSRS, Coddington et al., Geophys. Res. Lett. 48,
+  e2020GL091709 (2021), doi:10.1029/2020GL091709; version 2 and the
+  full-spectrum extension, Coddington et al., Earth Space Sci. 10,
+  e2022EA002637 (2023), doi:10.1029/2022EA002637; LASP LISIRD dataset
+  `tsis1_hsrs_binned_fs` (read 2026-12-11).
+- Line lists: HITRAN2024, Gordon et al., JQSRT 109807 (2026),
+  doi:10.1016/j.jqsrt.2026.109807, fetched by
+  `tools/radiation/fetch_hitran.py`; hashes in
+  `crates/radiation/data/hitran/MANIFEST.txt`.
+- Constants: CODATA 2022 via `worldsim-constants`.
+
+## Parameters
+| Symbol | Meaning | Value | Unit | Uncertainty | Source |
+| --- | --- | --- | --- | --- | --- |
+| T_ref | HITRAN reference temperature | 296 | K | defined | HITRAN |
+| p_ref | HITRAN reference pressure | 101 325 | Pa | defined | HITRAN |
+| — | wing cut-off | 25 | cm⁻¹ | convention | Clough et al. 1989 |
+| Q(T) | partition sums, 1–1500 K on a 10 K grid | table | 1 | ≲ 10⁻³ (TIPS-2025) | Gamache et al. 2025 |
+| p_ref, T_ref (MT_CKD) | continuum reference state | 1013 hPa, 296 K | — | defined | MT_CKD 4.3 file |
+| C_s, C_f, n | continuum coefficients, 2003 nodes | table | cm² molecule⁻¹ (cm⁻¹)⁻¹ | see Mlawer et al. 2012 | MT_CKD 4.3 |
+| E(λ) | solar spectral irradiance, 199 885 bins | table | W m⁻² nm⁻¹ | 0.3 % (460–2365 nm), 1.3 % elsewhere | TSIS-1 HSRS v2 |
+
+## Validity range
+- Temperatures 1 K to 1500 K (O₃: to 1000 K), any pressure where the
+  Voigt profile holds. Line mixing, speed dependence and Dicke narrowing are
+  not included. These matter for the CO₂ band wings and some H₂O lines at
+  the 1 % level; the CO₂ wing treatment comes with the continuum in part 2b.
+- Natural terrestrial isotopic abundances (HITRAN's S already includes
+  them).
+
+## Conserved quantities
+The integral of a line's cross section over wavenumber is its intensity,
+apart from the profile area beyond the cut-off.
+
+## Numerical method
+- Faddeeva function: Weideman's 36-term rational expansion with
+  coefficients from a discrete cosine sum, computed once. In the line wings
+  (|x| ≥ 6, y ≤ 1) the split w = e^{−z²} + (2i/√π)D(z) is used, with
+  the Dawson part from a 40-level continued fraction. There Re w is tiny
+  next to |w|, and this keeps it at full relative precision.
+- Cross sections: direct summation over lines on a caller-supplied
+  ascending grid, with each line's range found by binary search.
+
+## Verification
+| Test | Reference | Tolerance | Status |
+| --- | --- | --- | --- |
+| Faddeeva w(z), 1992 points, x ∈ ±[10⁻⁶, 10⁴], y ∈ [0, 10³] | mpmath 1.4.1, 40 digits | 2·10⁻¹⁴ in |w|; Re w 10⁻¹⁴ abs, 2·10⁻⁹ rel where y ≥ 10⁻⁵ or |x| ≥ 6 | pass |
+| Voigt normalisation; Gaussian and Lorentz limits; far-wing expansion | analytic | 10⁻⁹–10⁻¹¹ | pass |
+| Doppler width two ways | identity | 10⁻¹⁴ | pass |
+| TIPS-2025 Q(T), 10 isotopologues × off-grid T | HAPI `partitionSum` | 10⁻¹³ | pass |
+| Isotopologue masses and abundance sums | atomic masses; Σ = 1 | 10⁻⁵; 10⁻⁶ | pass |
+| `.par` parsing, SI conversion, error reporting | hand values | exact | pass |
+| S(T) scaling | formula | 10⁻¹³ | pass |
+| Cross sections, 7 lines, 4 states (1 atm to 1 hPa, self-broadening) | HAPI 1.3.0.0 with CODATA constants | 4·10⁻⁵ local + 10⁻⁶ peak | pass |
+| ∫σ dν = S (inside the cut-off) | exact | 10⁻⁶ | pass |
+| Pedestal subtraction: constant offset, continuous at the cut | exact | 10⁻¹² | pass |
+| MT_CKD self and foreign σ, 5646 points, 6 states (1013–10 hPa, 200–305 K, x = 5·10⁻⁶–0.04), 5–19 975 cm⁻¹ and a 0.25 cm⁻¹ window | AER's Fortran `mt_ckd_h2o_absco` (built from source, double precision) | 3·10⁻⁶; up to 10⁻⁴ where the Fortran's radiation-term branches apply | pass |
+| MT_CKD node values, interpolation weights (exact for quadratics), radiation-term limits, density scaling | analytic | 10⁻¹³–10⁻¹⁵ | pass |
+| CO₂, O₃, O₂, N₂ continua, 4 states (1050–50 hPa, 215–310 K), 1–87 000 cm⁻¹ incl. 0.05 cm⁻¹ windows, each absorber alone | LBLRTM `CONTNM` (JRAD=1) built from source (`tools/radiation/contnm_driver.f90`) | 3·10⁻⁶ or the Fortran's radiation-term approximations; worst 0.91 of tolerance | pass |
+| `Selection::ALL` = sum of absorbers; CO₂, O₃ linear and O₂–O₂ quadratic in amount | exact | 10⁻¹³ | pass |
+| HSRS integral 202–2730 nm | 1324.94 W m⁻², TSIS-1 SIM/CSIM (Coddington et al. 2021 §4.1) | 0.2 % | pass (+0.06 %) |
+| HSRS total, 115 nm–200 µm | TSI 1360.8 ± 0.5 W m⁻² (TIM, Kopp & Lean 2011) | 0.3 % | pass (1361.49, +0.05 %) |
+| Band integrals partition the total; E_ν = E_λ λ² | exact | 10⁻¹³, 10⁻⁶ | pass |
+
+The HAPI tolerance is set by HAPI's own Voigt routine, which is 2.4·10⁻⁵
+from mpmath near line centres for these parameters. HAPI's built-in second
+radiation constant (1.4388028 cm K) is 1.8·10⁻⁵ above CODATA. The oracle
+script swaps it, and HAPI's pre-2018 Doppler constants, for CODATA values.
+
+The Fortran radiation term uses c₂ = 1.4387752 cm K (CODATA 1998) and
+switches to series/limit forms for c₂ν/T ≤ 0.01 (all ν ≤ 0) and > 10; we use
+ν tanh(c₂ν/2T) with CODATA 2022 throughout, so the comparison tolerance is
+the size of those approximations at each point.
+
+`CONTNM` leaves the 1.06 µm O₂ band's node grid and output range, and
+the Herzberg band's lower output edge, to whatever band it computed
+before (`O2INF2` and `O2HERZ` do not set them), so above 10 000 cm⁻¹ that
+band depends on which other continua are on. We use the documented
+ranges (9100–11 000 and ≥ 36 000 cm⁻¹) on fixed node grids and compare
+with the Fortran where its state is the intended one (9100–10 000 cm⁻¹,
+CO₂ computed first). `CONTNM` also starts each band's output one output
+step above the band edge; those points are skipped.
+
+Pending: validation of column fluxes against
+the CKDMIP line-by-line benchmarks (LBLRTM, Hogan & Matricardi, GMD 13,
+6501 (2020)).
+
+## Known limitations
+- MT_CKD 4.3 was fitted with AER's line file (v3.8.1, HITRAN-based); used
+  with HITRAN2024 lines the line/continuum split is slightly inconsistent.
+  This is the standard practice of LBL codes and is within the continuum's
+  own uncertainty, but it is a known approximation.
+- The MT_CKD CO₂ continuum is the complement of LBLRTM's CO₂ lines, which
+  carry first-order line coupling (Lamouroux et al. 2015) from AER's line
+  file; HITRAN2024 `.par` records do not, so CO₂ Q-branches (667, 720,
+  791 cm⁻¹) lack line mixing here. Its flux effect is quantified against
+  the CKDMIP line-by-line benchmark in part 3.
+- MT_CKD is defined to 20 000 cm⁻¹ (500 nm); the continuum is zero beyond.
+- The HSRS represents solar minimum (December 2019); solar-cycle
+  variability (~0.1 % in total, several % in the UV) is not included.
+- Voigt profile only (no line mixing, speed dependence, Dicke narrowing).
+- Direct summation is O(lines × grid points in their wings). It is fast
+  enough for the reference calculations; the fast k-distribution handles
+  the per-step cost.
