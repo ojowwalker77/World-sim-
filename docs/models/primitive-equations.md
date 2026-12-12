@@ -94,7 +94,10 @@ stage-weighted means over the step, so they are exactly what the
 atmosphere received. `add_surface_correction` passes back the flux
 change of an implicit skin solve, applied once in the next step. The
 turbulent fluxes come from `surface_layer::SurfaceLayer`
-(`docs/models/surface-layer.md`); several forcings can be stacked.
+(`docs/models/surface-layer.md`), or, with mixing through the boundary
+layer, from `boundary_layer::BoundaryLayer`
+(`docs/models/boundary-layer.md`); several forcings can be stacked.
+`ColumnState::dt` gives implicit column schemes the step length.
 
 ## Radiation
 `radiative_heating::RadiativeHeating` runs the column radiation of
@@ -157,8 +160,8 @@ needs higher resolution than CI allows and is left as an offline check.
   of q can produce small negative values near sharp gradients.
 - Radiation is wired, but its gas optics are grey until the radiation
   crate's real gas optics land (same interface). Surface fluxes are
-  wired; the surface energy budget lives in the surface model, and there
-  is no boundary-layer mixing above the lowest layer yet.
+  wired; the surface energy budget lives in the surface model; boundary-
+  layer mixing is the Holtslag–Boville scheme (dry convection only).
 - Pure σ levels (no hybrid σ–p); explicit RK4, so Δt is limited by the
   Lamb wave (~200 s at T42); a semi-implicit scheme is the usual remedy.
 - No horizontal diffusion: long turbulent runs need a scale-selective

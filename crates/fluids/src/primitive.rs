@@ -156,6 +156,10 @@ pub trait ColumnForcing: Send + Sync {
 pub struct ColumnState<'a> {
     /// Model time, s.
     pub time: f64,
+    /// Length of the current time step, s (the last step's length outside
+    /// a step; 0 before the first). Implicit column schemes (vertical
+    /// diffusion) return (X(t + Δt) − X(t))/Δt as their tendency.
+    pub dt: f64,
     /// Latitude and longitude, rad.
     pub lat: f64,
     /// Longitude, rad.
@@ -401,6 +405,8 @@ pub struct PrimitiveEquations {
     phis: Vec<f64>,
     state: State,
     t: f64,
+    /// Length of the current (or last) step, s.
+    step_dt: f64,
     forcing: Vec<Box<dyn ColumnForcing>>,
     /// Surface under each grid column, when coupled.
     surface: Option<Vec<SurfaceColumn>>,
@@ -468,6 +474,7 @@ impl PrimitiveEquations {
                 lnps: zero,
             },
             t: 0.0,
+            step_dt: 0.0,
             forcing: Vec::new(),
             surface: None,
             exchange: vec![SurfaceExchange::default(); size],
@@ -596,6 +603,7 @@ impl PrimitiveEquations {
                 }
                 f(&ColumnState {
                     time,
+                    dt: self.step_dt,
                     lat: mu.asin(),
                     lon: self.sht.longitude(i % nlon),
                     sigma: &sigma,
@@ -1029,6 +1037,7 @@ impl PrimitiveEquations {
         let h = dt.value;
         let s0 = self.state.clone();
         let t0 = self.t;
+        self.step_dt = h;
         let (k1, e1) = self.tendency(&s0, t0);
         let (k2, e2) = self.tendency(&s0.axpy(&k1, 0.5 * h), t0 + 0.5 * h);
         let (k3, e3) = self.tendency(&s0.axpy(&k2, 0.5 * h), t0 + 0.5 * h);
