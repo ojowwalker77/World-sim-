@@ -96,14 +96,22 @@ with the heat coupling.
 Water: change in storage Σ θ_i Δd_i = infiltration − drainage − sink
 uptake, exact to the Newton tolerance (10⁻¹⁴ m per cell per step), whatever
 the step, because the time derivative is taken on θ, not on C(ψ) ∂ψ/∂t.
-Runoff + infiltration = supply exactly.
+Runoff + infiltration = supply exactly. Above air entry the pores store
+θ_s ρ_w g κ_w (ψ − ψ_e) more water (κ_w the isothermal compressibility of
+water at its melting point, TEOS-10): the specific storage of a rigid
+matrix, which keeps a fully saturated column with no-flow boundaries
+well posed.
 
 ## Numerical method
 Cell-centred finite volumes, interface K the arithmetic mean of the two
-cells (second order for smooth K), surface and base boundary faces at half
+cells (second order for smooth K; Celia et al. 1990) or, as an option, the
+harmonic mean (the two half cells in series, which the frozen-ground model
+uses so that ice-filled cells pass only what their liquid can), surface and base boundary faces at half
 a cell. Backward Euler on θ (first order in time, unconditionally
 stable). Newton on ψ with the exact tridiagonal Jacobian (including
-dK/dψ), converged on the cell water balance; a step that fails to converge
+dK/dψ), converged on the cell water balance, with backtracking (the step
+is halved until the largest cell imbalance does not grow) because the
+hydraulic functions have kinks at air entry and at the freezing head; a step that fails to converge
 is retried as two half steps (up to 12 halvings). The surface boundary is
 chosen per step by solving once with the limiting head and comparing that
 flux with the supply.
@@ -119,6 +127,8 @@ Tolerances fixed before running the comparisons.
 | Celia 1990 problem, Celia's grid (1 cm, 10 s) | same | max \|Δψ\| ≤ 3 cm | pass: 2.03 cm (front zone) |
 | Time convergence of backward Euler, Celia problem | self (Δt halving) | order 1 ± 0.2 | pass: 1.11, 1.02 (0.96 from the coarsest pair, not asserted) |
 | Water balance, all runs | exact | ≤ 10⁻¹² m, or 10⁻¹⁴ of the water passed through* | pass: ≤ 4.3×10⁻¹² m of 1.3×10⁴ m |
+| Same steady test, harmonic face mean | closed form | order 2 ± 0.15; error < 1 mm at 80 cells | pass: orders 2.00, 2.00, 2.00; 8.4×10⁻⁶ m |
+| Celia 1990, harmonic face mean, 0.1 cm / 1 s and 1 cm / 10 s | SciPy oracle (arithmetic, fine grid) | ≤ 0.3 cm and ≤ 5 cm | pass: 0.086 cm and 2.55 cm |
 | Ponded infiltration into a free-draining column | late-time rate → K_s | 10⁻⁶ relative | pass |
 | Hydraulic-function derivatives | central differences | 10⁻⁶ relative | pass |
 
