@@ -46,6 +46,9 @@ pub struct WarmRain {
     pub autoconversion_threshold: f64,
     /// Accretion rate k₂, s⁻¹.
     pub accretion_rate: f64,
+    /// Ice-phase microphysics (prognostic cloud ice and snow); without it,
+    /// vapour deposited below 273.16 K falls out at once as snow.
+    pub ice: Option<SimpleIce>,
 }
 
 impl Default for WarmRain {
@@ -55,6 +58,17 @@ impl Default for WarmRain {
             autoconversion_rate: 1e-3,
             autoconversion_threshold: 1e-3,
             accretion_rate: 2.2,
+            ice: None,
+        }
+    }
+}
+
+impl WarmRain {
+    /// The same scheme with prognostic cloud ice and snow ([`SimpleIce`]).
+    pub fn with_ice(self, ice: SimpleIce) -> Self {
+        Self {
+            ice: Some(ice),
+            ..self
         }
     }
 }
@@ -181,10 +195,11 @@ pub fn evaporate_liquid(
 }
 
 /// Saturation adjustment of vapour and cloud liquid: supersaturated
-/// vapour at or above 273.16 K condenses into cloud; cloud in subsaturated
-/// air evaporates until saturation or until it is gone. Negative cloud
-/// water (from transport) is filled from the vapour, conserving water and
-/// energy. Returns (T′, q′, q_c′).
+/// vapour at or above 273.16 K (at any temperature if `supercooled`)
+/// condenses into cloud; cloud in subsaturated air evaporates until
+/// saturation or until it is gone. Negative cloud water (from transport)
+/// is filled from the vapour, conserving water and energy. Returns
+/// (T′, q′, q_c′).
 pub fn cloud_adjustment(
     t: f64,
     p: f64,
@@ -192,6 +207,7 @@ pub fn cloud_adjustment(
     qc: f64,
     cp_dry: f64,
     cp_vapour: f64,
+    supercooled: bool,
 ) -> (f64, f64, f64) {
     let (mut t, mut q, mut qc) = (t, q, qc);
     if qc < 0.0 {
@@ -201,7 +217,7 @@ pub fn cloud_adjustment(
         qc = 0.0;
     }
     let qs = qs_liquid(t, p);
-    if q > qs && t >= TRIPLE_POINT_TEMPERATURE {
+    if q > qs && (supercooled || t >= TRIPLE_POINT_TEMPERATURE) {
         let cpm = (1.0 - q) * cp_dry + q * cp_vapour;
         let (x, q1) = liquid_equilibrium(t, p, q, cpm);
         qc += q - q1;
@@ -249,17 +265,20 @@ pub struct Precipitation {
 
 impl WarmRain {
     /// Microphysics of one column over one step: cloud adjustment, ice
-    /// deposition to snow, then a top-to-bottom sweep of the rain and snow
-    /// fluxes (melting, autoconversion, accretion, evaporation). Updates
-    /// T (K), q and q_c (kg per kg of air, i.e. dry air plus vapour) in
-    /// place; returns the precipitation at the surface. Water is conserved
-    /// exactly: Σ (Δq + Δq_c) Δp/g = −(rain + snow) Δt.
+    /// processes, then a top-to-bottom sweep of the rain and snow fluxes
+    /// (melting, autoconversion, accretion, evaporation, and with
+    /// [`SimpleIce`] deposition, aggregation and riming). Updates T (K), q,
+    /// q_c and q_i (kg per kg of air, i.e. dry air plus vapour) in place;
+    /// `qi` is empty without ice. Returns the precipitation at the surface.
+    /// Water is conserved exactly:
+    /// Σ (Δq + Δq_c + Δq_i) Δp/g = −(rain + snow) Δt.
     pub fn column(
         &self,
         col: &MicrophysicsColumn,
         t: &mut [f64],
         q: &mut [f64],
         qc: &mut [f64],
+        qi: &mut [f64],
     ) -> Precipitation {
         let nk = t.len();
         let (cpd, cpv, g, h) = (col.cp_dry, col.cp_vapour, col.gravity, col.dt);
@@ -267,14 +286,21 @@ impl WarmRain {
         let rho = |k: usize, t: &[f64], q: &[f64]| {
             col.p[k] / (col.r_dry * t[k] * (1.0 + col.virtual_factor * q[k]))
         };
-        // 1. Cloud adjustment; 2. ice deposition (falls out as snow).
+        let ice = self.ice.filter(|_| !qi.is_empty());
         let mut snow_made = vec![0.0; nk];
+        let mut ice_fall = 0.0;
+        if let Some(ice) = ice {
+            ice.prepare(col, t, q, qc, qi);
+            ice_fall = ice.sediment(col, t, q, qi);
+        }
+        // 1. Cloud adjustment; 2. without ice, deposition falls out as snow.
         for k in 0..nk {
-            let (t1, q1, c1) = cloud_adjustment(t[k], col.p[k], q[k], qc[k], cpd, cpv);
+            let (t1, q1, c1) =
+                cloud_adjustment(t[k], col.p[k], q[k], qc[k], cpd, cpv, ice.is_some());
             t[k] = t1;
             q[k] = q1;
             qc[k] = c1;
-            if t[k] < TRIPLE_POINT_TEMPERATURE {
+            if ice.is_none() && t[k] < TRIPLE_POINT_TEMPERATURE {
                 let (t2, q2) = saturation_adjustment(t[k], col.p[k], q[k], cpd, cpv);
                 snow_made[k] = (q[k] - q2) * col.dp[k] / g;
                 t[k] = t2;
@@ -322,7 +348,396 @@ impl WarmRain {
                     q[k] = q1;
                 }
             }
+            // Cold processes: deposition, nucleation, aggregation, riming,
+            // snow deposition and sublimation.
+            if let Some(ice) = ice {
+                if t[k] < TRIPLE_POINT_TEMPERATURE {
+                    let r = rho(k, t, q);
+                    snow += ice.cold_layer(col, k, r, snow, t, q, qc, qi);
+                }
+            }
         }
-        Precipitation { rain, snow }
+        Precipitation {
+            rain,
+            snow: snow + ice_fall,
+        }
+    }
+}
+
+/// Γ(x) for x > 0 (Lanczos, g = 7, nine terms; relative error < 10⁻¹⁴).
+pub fn gamma(x: f64) -> f64 {
+    const C: [f64; 9] = [
+        0.999_999_999_999_809_9,
+        676.520_368_121_885_1,
+        -1_259.139_216_722_402_8,
+        771.323_428_777_653_1,
+        -176.615_029_162_140_6,
+        12.507_343_278_686_905,
+        -0.138_571_095_265_720_12,
+        9.984_369_578_019_572e-6,
+        1.505_632_735_149_311_6e-7,
+    ];
+    if x < 0.5 {
+        return std::f64::consts::PI / ((std::f64::consts::PI * x).sin() * gamma(1.0 - x));
+    }
+    let x = x - 1.0;
+    let mut a = C[0];
+    let t = x + 7.5;
+    for (i, c) in C.iter().enumerate().skip(1) {
+        a += c / (x + i as f64);
+    }
+    (2.0 * std::f64::consts::PI).sqrt() * t.powf(x + 0.5) * (-t).exp() * a
+}
+
+/// Ice-phase bulk microphysics after the WRF single-moment schemes of Hong,
+/// Dudhia & Chen (Mon. Weather Rev. 132, 103–120 (2004); HDC04), with the
+/// constants and process forms of the WSM3 reference code
+/// (`module_mp_wsm3.F`): cloud ice q_i (number from its mass, HDC04 eq.
+/// 5c), snow with an exponential size distribution whose intercept grows
+/// with supercooling, ice deposition (P_idep), nucleation (P_igen),
+/// aggregation to snow (P_saut), collection of ice by snow (P_saci), snow
+/// deposition and sublimation (P_sdep), and cloud-ice sedimentation at
+/// V = 1.49 × 10⁴ D^1.31. Snow is diagnostic like rain (a flux through the
+/// column). Cloud liquid may be supercooled; it freezes homogeneously
+/// below 233.15 K, and snow collects it (riming, P_sacw). Cloud ice in
+/// layers above 273.16 K melts.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SimpleIce {
+    /// Snow intercept at 0 °C, n₀ₛ, m⁻⁴.
+    pub snow_intercept: f64,
+    /// Temperature factor α of the intercept, n₀ₛ exp(α(T₀ − T)), K⁻¹.
+    pub intercept_slope: f64,
+    /// Maximum intercept, m⁻⁴.
+    pub max_intercept: f64,
+    /// Snow fall-speed coefficient a (V = a D^b), m^(1−b) s⁻¹.
+    pub snow_speed_a: f64,
+    /// Snow fall-speed exponent b.
+    pub snow_speed_b: f64,
+    /// Bulk density of snow, kg m⁻³.
+    pub snow_density: f64,
+    /// Reference air density of the fall speeds, kg m⁻³.
+    pub reference_density: f64,
+    /// Ice diameter coefficient D = c √m, m kg^(−1/2).
+    pub diameter_coefficient: f64,
+    /// Maximum cloud-ice diameter, m.
+    pub max_diameter: f64,
+    /// Largest snow slope λ, m⁻¹.
+    pub max_slope: f64,
+}
+
+impl Default for SimpleIce {
+    /// WSM3 constants: n₀ₛ = 2 × 10⁶ m⁻⁴, α = 0.12 K⁻¹, n₀ₛ,max = 10¹¹,
+    /// a = 11.72, b = 0.41, ρ_s = 100 kg m⁻³, ρ₀ = 1.28 kg m⁻³, c = 11.9,
+    /// D_max = 500 μm, λ_max = 10⁵ m⁻¹.
+    fn default() -> Self {
+        Self {
+            snow_intercept: 2e6,
+            intercept_slope: 0.12,
+            max_intercept: 1e11,
+            snow_speed_a: 11.72,
+            snow_speed_b: 0.41,
+            snow_density: 100.0,
+            reference_density: 1.28,
+            diameter_coefficient: 11.9,
+            max_diameter: 500e-6,
+            max_slope: 1e5,
+        }
+    }
+}
+
+/// Homogeneous freezing temperature of cloud droplets, K (−40 °C).
+pub const HOMOGENEOUS_FREEZING: f64 = 233.15;
+/// Smallest mixing ratio treated as non-zero (WSM `qmin`).
+const QMIN: f64 = 1e-15;
+/// Smallest snow content treated as non-zero (WSM `qcrmin`).
+const QCRMIN: f64 = 1e-9;
+
+/// Diffusivity of water vapour in air (WSM3 `diffus`), m² s⁻¹.
+fn diffusivity(t: f64, p: f64) -> f64 {
+    8.794e-5 * t.powf(1.81) / p
+}
+/// Kinematic viscosity of air (WSM3 `viscos`), m² s⁻¹.
+fn viscosity(t: f64, rho: f64) -> f64 {
+    1.496e-6 * (t * t.sqrt()) / (t + 120.0) / rho
+}
+/// Thermal conductivity of air (WSM3 `xka`), W m⁻¹ K⁻¹.
+fn conductivity(t: f64, rho: f64) -> f64 {
+    1.414e3 * viscosity(t, rho) * rho
+}
+
+impl SimpleIce {
+    fn r_vap(col: &MicrophysicsColumn) -> f64 {
+        col.r_dry * (1.0 + col.virtual_factor)
+    }
+
+    /// Snow intercept factor max(min(exp(α(T₀ − T)), n₀ₛ,max/n₀ₛ), 1).
+    fn intercept_factor(&self, t: f64) -> f64 {
+        (self.intercept_slope * (TRIPLE_POINT_TEMPERATURE - t))
+            .exp()
+            .min(self.max_intercept / self.snow_intercept)
+            .max(1.0)
+    }
+
+    /// Mass-weighted snow fall-speed coefficient a Γ(4 + b)/6.
+    fn pvts(&self) -> f64 {
+        self.snow_speed_a * gamma(4.0 + self.snow_speed_b) / 6.0
+    }
+
+    /// Snow content ρq_s (kg m⁻³) carrying the snow flux `flux` at the
+    /// mass-weighted fall speed V = a Γ(4 + b)/6 λ^(−b) (ρ₀/ρ)^½ of an
+    /// exponential distribution with λ = (π ρ_s N₀/(ρq_s))^¼.
+    pub fn snow_content(&self, flux: f64, rho: f64, t: f64) -> f64 {
+        if flux <= 0.0 {
+            return 0.0;
+        }
+        let b = self.snow_speed_b;
+        let n = std::f64::consts::PI
+            * self.snow_density
+            * self.snow_intercept
+            * self.intercept_factor(t);
+        let c = self.pvts() * (self.reference_density / rho).sqrt() * n.powf(-b / 4.0);
+        (flux / c).powf(1.0 / (1.0 + b / 4.0))
+    }
+
+    /// Snow fall speed (mass-weighted), m s⁻¹, for content ρq_s.
+    pub fn snow_speed(&self, content: f64, rho: f64, t: f64) -> f64 {
+        self.pvts()
+            * self.slope_inverse(content, t).powf(self.snow_speed_b)
+            * (self.reference_density / rho).sqrt()
+    }
+
+    /// 1/λ of the snow distribution (1/λ_max for vanishing snow).
+    fn slope_inverse(&self, content: f64, t: f64) -> f64 {
+        if content <= 0.0 {
+            return 1.0 / self.max_slope;
+        }
+        let n = std::f64::consts::PI
+            * self.snow_density
+            * self.snow_intercept
+            * self.intercept_factor(t);
+        (content / n).powf(0.25)
+    }
+
+    /// Cloud-ice number concentration (HDC04 eq. 5c), m⁻³.
+    pub fn ice_number(rho_qi: f64) -> f64 {
+        (5.38e7 * rho_qi.max(QMIN).powf(0.75)).clamp(1e3, 1e6)
+    }
+
+    /// Cloud-ice terminal velocity 1.49 × 10⁴ D^1.31 (D in m), m s⁻¹.
+    fn ice_speed(&self, rho: f64, qi: f64) -> f64 {
+        if qi <= 0.0 {
+            return 0.0;
+        }
+        let xni = Self::ice_number(rho * qi);
+        let d = (self.diameter_coefficient * (rho * qi / xni).sqrt()).max(1e-25);
+        1.49e4 * d.powf(1.31)
+    }
+
+    /// Fills negative cloud ice from the vapour, freezes cloud liquid below
+    /// 233.15 K, and melts cloud ice above 273.16 K (limited so the layer
+    /// does not cool below 273.16 K).
+    fn prepare(
+        &self,
+        col: &MicrophysicsColumn,
+        t: &mut [f64],
+        q: &mut [f64],
+        qc: &mut [f64],
+        qi: &mut [f64],
+    ) {
+        let cpm = |q: f64| (1.0 - q) * col.cp_dry + q * col.cp_vapour;
+        for k in 0..t.len() {
+            if qi[k] < 0.0 {
+                let ls = humid_air::latent_heat_sublimation_si(t[k]);
+                t[k] -= ls * qi[k] / cpm(q[k]);
+                q[k] += qi[k];
+                qi[k] = 0.0;
+            }
+            let lf = humid_air::latent_heat_sublimation_si(t[k])
+                - humid_air::latent_heat_vaporization_si(t[k]);
+            if t[k] < HOMOGENEOUS_FREEZING && qc[k] > 0.0 {
+                t[k] += lf * qc[k] / cpm(q[k]);
+                qi[k] += qc[k];
+                qc[k] = 0.0;
+            }
+            if t[k] > TRIPLE_POINT_TEMPERATURE && qi[k] > 0.0 {
+                let c = cpm(q[k]);
+                let melt = qi[k].min(c * (t[k] - TRIPLE_POINT_TEMPERATURE) / lf);
+                t[k] -= lf * melt / c;
+                qi[k] -= melt;
+                qc[k] += melt;
+            }
+        }
+    }
+
+    /// Sedimentation of cloud ice over the step (upwind, sub-stepped so
+    /// that V Δt/Δz ≤ 1); returns the ice flux leaving the bottom, kg m⁻²
+    /// s⁻¹, averaged over the step.
+    fn sediment(&self, col: &MicrophysicsColumn, t: &[f64], q: &[f64], qi: &mut [f64]) -> f64 {
+        let nk = t.len();
+        let g = col.gravity;
+        let rho: Vec<f64> = (0..nk)
+            .map(|k| col.p[k] / (col.r_dry * t[k] * (1.0 + col.virtual_factor * q[k])))
+            .collect();
+        let dz: Vec<f64> = (0..nk).map(|k| col.dp[k] / (rho[k] * g)).collect();
+        let cfl = (0..nk)
+            .map(|k| self.ice_speed(rho[k], qi[k]) * col.dt / dz[k])
+            .fold(0.0, f64::max);
+        let n = (cfl.ceil() as usize).max(1);
+        let h = col.dt / n as f64;
+        let mut out = 0.0;
+        for _ in 0..n {
+            // Flux out of the bottom of each layer, kg m⁻² s⁻¹.
+            let flux: Vec<f64> = (0..nk)
+                .map(|k| rho[k] * qi[k].max(0.0) * self.ice_speed(rho[k], qi[k]))
+                .collect();
+            for k in 0..nk {
+                let inflow = if k == 0 { 0.0 } else { flux[k - 1] };
+                qi[k] += (inflow - flux[k]) * h * g / col.dp[k];
+            }
+            out += flux[nk - 1] * h;
+        }
+        out / col.dt
+    }
+
+    /// Ice processes of one layer below 273.16 K with the snow flux `snow`
+    /// from above (kg m⁻² s⁻¹). Updates T, q, q_c, q_i; returns the change
+    /// of the snow flux (kg m⁻² s⁻¹).
+    #[allow(clippy::too_many_arguments)]
+    fn cold_layer(
+        &self,
+        col: &MicrophysicsColumn,
+        k: usize,
+        rho: f64,
+        snow: f64,
+        t: &mut [f64],
+        q: &mut [f64],
+        qc: &mut [f64],
+        qi: &mut [f64],
+    ) -> f64 {
+        let pi = std::f64::consts::PI;
+        let (h, p, tk) = (col.dt, col.p[k], t[k]);
+        let mass = col.dp[k] / col.gravity;
+        let dry = 1.0 - q[k];
+        let md = mass * dry; // dry air, kg m⁻²
+        let (rv, ri, rc) = (q[k] / dry, qi[k] / dry, qc[k] / dry);
+        let qsi = humid_air::saturation_specific_humidity_si(tk, p, true);
+        let rsi = qsi / (1.0 - qsi);
+        let rh = (rv / rsi).max(QMIN);
+        let ls = humid_air::latent_heat_sublimation_si(tk);
+        let lf = ls - humid_air::latent_heat_vaporization_si(tk);
+        let rvap = Self::r_vap(col);
+        let supcol = TRIPLE_POINT_TEMPERATURE - tk;
+        let n0sfac = self.intercept_factor(tk);
+        let n0s = self.snow_intercept;
+        let b = self.snow_speed_b;
+        let denfac = (self.reference_density / rho).sqrt();
+        // WSM3 diffac and venfac.
+        let work1 = rho * ls * ls / (conductivity(tk, rho) * rvap * tk * tk)
+            + 1.0 / (rsi * diffusivity(tk, p));
+        let work2 = (viscosity(tk, rho) / diffusivity(tk, p)).powf(1.0 / 3.0)
+            / viscosity(tk, rho).sqrt()
+            * (self.reference_density / rho).powf(0.25);
+        let content = self.snow_content(snow, rho, tk);
+        let rs = content / rho; // snow mixing ratio as in WSM (ρ q_s = content)
+        let rslope = self.slope_inverse(content, tk);
+        let rslopeb = rslope.powf(b);
+        let (rslope2, rslope3) = (rslope * rslope, rslope * rslope * rslope);
+        let precs1 = 4.0 * n0s * 0.65;
+        let precs2 = 4.0 * n0s * 0.44 * self.snow_speed_a.sqrt() * gamma(2.5 + 0.5 * b);
+        let satdt = (rv - rsi) / h;
+        let supsat = rv - rsi;
+        let mut ifsat = false;
+        let (mut pisd, mut pres, mut pgen, mut paut, mut pacr, mut prim) =
+            (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        // Ice deposition / sublimation (P_idep).
+        if ri > 0.0 {
+            let xni = Self::ice_number(rho * ri);
+            let d = self.diameter_coefficient * (rho * ri / xni).sqrt();
+            pisd = 4.0 * d * xni * (rh - 1.0) / work1;
+            if pisd < 0.0 {
+                pisd = pisd.max(satdt / 2.0).max(-ri / h);
+            } else {
+                pisd = pisd.min(satdt / 2.0);
+            }
+            if pisd.abs() >= satdt.abs() {
+                ifsat = true;
+            }
+        }
+        // Snow deposition / sublimation (P_sdep).
+        if rs > QCRMIN && !ifsat {
+            let coeres = rslope2 * (rslope * rslopeb).sqrt();
+            pres = (rh - 1.0) * n0sfac * (precs1 * rslope2 + precs2 * work2 * coeres) / work1;
+            let supice = satdt - pisd;
+            if pres < 0.0 {
+                // Sublimation limited by the snow passing through.
+                let avail = snow * h / md;
+                pres = pres.max(-avail / h).max(satdt / 2.0).max(supice);
+            } else {
+                pres = pres.min(satdt / 2.0).min(supice);
+            }
+            if (pisd + pres).abs() >= satdt.abs() {
+                ifsat = true;
+            }
+        }
+        // Nucleation (P_igen).
+        if supsat > 0.0 && !ifsat {
+            let supice = satdt - pisd - pres;
+            let xni0 = 1e3 * (0.1 * supcol).exp();
+            let roqi0 = 4.92e-11 * xni0.powf(1.33);
+            pgen = ((roqi0 / rho - ri.max(0.0)) / h).max(0.0);
+            pgen = pgen.min(satdt).min(supice);
+        }
+        // Aggregation to snow (P_saut).
+        if ri > 0.0 {
+            let qimax = 2.08e22 * self.max_diameter.powi(8) / rho;
+            paut = ((ri - qimax) / h).max(0.0);
+        }
+        // Collection of ice and of supercooled droplets by snow.
+        if rs > QCRMIN {
+            let vt2s = self.pvts() * rslopeb * denfac;
+            if ri > QMIN {
+                let eacrs = (0.07 * (-supcol)).exp();
+                let xni = Self::ice_number(rho * ri);
+                let d =
+                    (self.diameter_coefficient * (rho * ri / xni).sqrt()).min(self.max_diameter);
+                let vt2i = 1.49e4 * d.powf(1.31);
+                let acrfac = 2.0 * rslope3 + 2.0 * d * rslope2 + d * d * rslope;
+                pacr = (pi * ri * eacrs * n0s * n0sfac * (vt2s - vt2i).abs() * acrfac / 4.0)
+                    .min(ri / h);
+            }
+            if rc > QMIN {
+                // Riming: the same sweep-out with droplet size and speed
+                // neglected and unit efficiency.
+                prim = (pi * rc * n0s * n0sfac * vt2s * 2.0 * rslope3 / 4.0).min(rc / h);
+            }
+        }
+        // Mass limiters (WSM3).
+        let del_i = (paut + pacr - pgen - pisd) * h;
+        if del_i >= ri.max(QMIN) {
+            let f = ri.max(QMIN) / del_i;
+            paut *= f;
+            pacr *= f;
+            pgen *= f;
+            pisd *= f;
+        }
+        let del_v = (pres + pgen + pisd) * h;
+        if del_v >= rv.max(QMIN) {
+            let f = rv.max(QMIN) / del_v;
+            pres *= f;
+            pgen *= f;
+            pisd *= f;
+        }
+        // Updates (mixing ratios → contents per kg of air with the same
+        // dry fraction for every species: exact water conservation).
+        let dv = -(pres + pgen + pisd) * h * dry;
+        let di = (pgen + pisd - paut - pacr) * h * dry;
+        let dc = -prim * h * dry;
+        let ds = -(dv + di + dc); // to snow
+        let cp = (1.0 - q[k]) * col.cp_dry + q[k] * col.cp_vapour;
+        t[k] += (-ls * dv + lf * prim * h * dry) / cp;
+        q[k] += dv;
+        qi[k] += di;
+        qc[k] += dc;
+        ds * mass / h
     }
 }

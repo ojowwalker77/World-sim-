@@ -48,6 +48,46 @@ Per grid column, after each dynamics step of length Δt:
    with the switch at r_c = a). Rain then evaporates at the KW78 rate,
    limited by the rain available and by liquid saturation.
 
+## Ice phase (optional: `WarmRain::default().with_ice(SimpleIce::default())`)
+The model then also carries cloud ice q_i (advected like q_c), and snow
+becomes a diagnostic flux S like rain. The processes follow the WRF
+single-moment schemes (Hong, Dudhia & Chen 2004, HDC04) with the forms
+and constants of the WSM3 reference code. Rates are in mixing ratios,
+ρ is the air density and ρ₀ = 1.28 kg m⁻³:
+```text
+cloud-ice number   N_i = min(max(5.38·10⁷ (ρ q_i)^0.75, 10³), 10⁶)             m⁻³ (HDC04 5c)
+ice diameter       D = 11.9 √(ρ q_i/N_i),  ice fall speed V_i = 1.49·10⁴ D^1.31   m, m s⁻¹
+snow distribution  N(D) = n₀ₛ f e^(−λD),  f = max(min(e^(0.12(T₀−T)), 10¹¹/n₀ₛ), 1),  λ = (π ρ_s n₀ₛ f/(ρ q_s))^¼
+snow fall speed    V_s = a Γ(4+b)/6 λ^(−b) (ρ₀/ρ)^½,  a = 11.72, b = 0.41
+P_idep = 4 D N_i (S_i − 1)/A,   A = ρ L_s²/(K R_v T²) + 1/(q_si D_v)
+P_sdep = (S_i − 1) f [4 n₀ₛ 0.65 λ⁻² + 4 n₀ₛ 0.44 a^½ Γ((5+b)/2) W λ^(−(5+b)/2)] / A,
+         W = (ν/D_v)^⅓ ν^(−½) (ρ₀/ρ)^¼
+P_igen = max(0, (4.92·10⁻¹¹ (10³ e^(0.1(T₀−T)))^1.33/ρ − q_i)/Δt)
+P_saut = max(0, (q_i − 2.08·10²² D_max⁸/ρ)/Δt)
+P_saci = π q_i e^(0.07(T−T₀)) n₀ₛ f |V_s − V_i| (2λ⁻³ + 2Dλ⁻² + D²λ⁻¹)/4
+```
+with the WSM3 limits: rates are capped at half the step's supersaturation
+over ice, by the mass available, and then scaled together so that no
+species goes negative.
+
+Beyond WSM3, which has one combined cloud species:
+- Cloud liquid stays liquid below 273.16 K (supercooled). It condenses
+  over liquid saturation at any temperature. Ice deposition draws the
+  vapour below liquid saturation, so the droplets evaporate: this is the
+  Wegener–Bergeron–Findeisen process, emerging from the two saturations.
+- **Riming** P_sacw: snow collects droplets with the P_saci sweep-out
+  form, droplet size and fall speed neglected and unit efficiency. It
+  releases L_f.
+- **Homogeneous freezing**: cloud liquid below 233.15 K freezes at once
+  (Pruppacher & Klett 1997, ch. 7).
+- Cloud ice in layers above 273.16 K melts until the layer reaches
+  273.16 K. Snow melting is as in the warm scheme.
+- Cloud ice sediments at V_i, upwind and sub-stepped so that
+  V_i Δt/Δz ≤ 1. Ice leaving the bottom is snow at the surface.
+- Saturation over ice and liquid and L_s, L_v come from `humid_air`, not
+  from WSM3's own saturation formula. The air properties D_v, ν and K are
+  WSM3's fits.
+
 ## Sources
 - E. Kessler, *Meteorol. Monogr.* 10(32), 84 pp. (1969): the bulk scheme.
 - J. B. Klemp, R. B. Wilhelmson, *J. Atmos. Sci.* 35, 1070–1096 (1978),
@@ -64,6 +104,18 @@ Per grid column, after each dynamics step of length Δt:
 - Saturation over liquid (supercooled below 273.16 K: Murphy & Koop 2005)
   and ice, enhancement factors and latent heats: `worldsim_thermo::humid_air`
   (model card `humid-air.md`), replacing KW78's Tetens formula.
+- S.-Y. Hong, J. Dudhia, S.-H. Chen, *Mon. Weather Rev.* 132, 103–120
+  (2004): ice-phase processes, ice number (eq. 5c), temperature-dependent
+  snow intercept.
+- WRF `module_mp_wsm3.F` (WRF trunk, read 2026-12-12 at
+  www2.mmm.ucar.edu/people/wrfhelp/wrfvar/code/trunk/module_mp_wsm3.html):
+  constants (n₀ₛ = 2·10⁶, α = 0.12, n₀ₛ,max = 10¹¹, a = 11.72, b = 0.41,
+  dicon = 11.9, D_max = 500 μm, λ_max = 10⁵, ice speed 1.49·10⁴ D^1.31),
+  the forms of P_idep, P_sdep, P_igen, P_saut, P_saci and their limits,
+  and the fits for D_v, ν and K. Snow density 100 kg m⁻³ and ρ₀ = 1.28 kg m⁻³
+  are the WRF run-time values.
+- H. R. Pruppacher, J. D. Klett, *Microphysics of Clouds and
+  Precipitation* (Kluwer, 1997): homogeneous freezing near −40 °C.
 - Diagnostic large-scale precipitation falling through the column within
   a step: A. Sundqvist, *Q. J. R. Meteorol. Soc.* 104, 677–690 (1978);
   M. Tiedtke, *Mon. Weather Rev.* 121, 3040–3061 (1993).
@@ -107,6 +159,11 @@ Tolerances set before the runs, except where noted.
 | Cloud adjustment: condense, evaporate all, evaporate to saturation, fill negative | exact saturation, water, c_p,m ΔT = L Δq | 10⁻¹⁴ (saturation), 10⁻¹⁵ (water), 10⁻¹⁰ (enthalpy) | pass |
 | Rain evaporation | stops at saturation; small amounts evaporate fully | 10⁻¹⁴ | pass |
 | Column, 20 layers, cloud 800–500 hPa, 1 h | water closes; rain reaches the surface; evaporation cools and moistens the sub-cloud air | 10⁻¹³ | pass (residual 0; 3.6 kg m⁻² rain, 3.9 kg m⁻² evaporated) |
+| Γ function | Γ(5) = 24, Γ(½) = √π, recurrence; WSM3 comment values Γ(4.8), Γ(2.9) | 10⁻¹², 10⁻¹⁴, 10⁻¹³; 10⁻⁴ | pass (the comments' snow values 12.0786 and .8875 match neither Γ(4.41) nor Γ(1.41) and were dropped) |
+| Snow content from flux | S = ρq_s V_s(ρq_s) | 10⁻¹² | pass |
+| Mixed-phase column, −15 °C liquid cloud seeded with ice, 2 h | water closes; droplets glaciate (WBF); snow reaches the ground | 10⁻¹³ | pass (liquid 1.8·10⁻³ → 0, ice 6·10⁻⁵ → 1.1·10⁻³, 1.6 kg m⁻² snow) |
+| Freezing at 225 K, melting at 285 K | droplets gone below 233.15 K; c_p,m ΔT = −L_f m + L_v Δq | water 10⁻¹³; enthalpy 10⁻³ | pass (1.6 × 10⁻¹²) |
+| Global wave with ice, as below, 2 days | same budgets incl. cloud ice | 10⁻⁵ (the bound of the warm wave) | pass (water −1.7 × 10⁻⁶, energy 1.5 × 10⁻⁶) |
 | Global baroclinic wave T21 L10, saturated below σ = 0.3, 2 days | water: vapour + cloud + precipitation − truncation defect; energy: ΔE − microphysics − defect | 10⁻⁵ (set after a first run, see below) | pass (water −1.8 × 10⁻⁶, energy 4.9 × 10⁻⁷) |
 
 The global bound: the first run was checked against 10⁻⁸ (the bound of
@@ -121,9 +178,13 @@ instant-rain-out path in the same saturated state drifts by
 −9.8 × 10⁻⁸ (water) and 2.1 × 10⁻⁶ (energy) without any accounting.
 
 ## Known limitations
-- No ice microphysics: deposition below 273.16 K falls out as snow at
-  once. There is no Bergeron process, riming or homogeneous freezing.
-  Supercooled cloud liquid can persist below 273.16 K.
+- Without `with_ice`, deposition below 273.16 K falls out as snow at
+  once. With it, ice is single-moment (number diagnosed from mass).
+  There is no graupel or hail, rain does not freeze or collect ice, and
+  riming efficiency is 1.
+- The ice processes have been checked for conservation and against the
+  reference code's forms. They have not yet been compared with observed
+  ice-cloud data or with a WRF run.
 - No sub-grid cloud fraction or condensation below grid-mean saturation.
   Clouds form only when a whole grid box saturates.
 - Rain is diagnostic: it reaches the ground within the step, with no
