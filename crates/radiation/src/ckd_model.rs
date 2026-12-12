@@ -33,7 +33,7 @@ use crate::hitran::{isotopologues, molecule};
 pub const GASES: [&str; 7] = ["h2o", "o3", "co2", "ch4", "n2o", "cfc11", "cfc12"];
 
 /// Air molar mass of the CKDMIP/ecCKD layer amounts, kg mol⁻¹.
-pub const MOLAR_MASS_AIR: f64 = 0.028970;
+pub use crate::ckdmip::MOLAR_MASS_AIR;
 
 /// How a gas's absorption depends on its mole fraction x.
 #[derive(Debug, Clone, PartialEq)]
@@ -362,7 +362,10 @@ impl CkdModel {
             // Linear interpolation, and extrapolation above the table.
             let i = ((1.0 + x).floor() as usize).min(nt - 1);
             let w2 = 1.0 + x - i as f64;
-            let (a, b) = (&self.planck[(i - 1) * ng..i * ng], &self.planck[i * ng..(i + 1) * ng]);
+            let (a, b) = (
+                &self.planck[(i - 1) * ng..i * ng],
+                &self.planck[i * ng..(i + 1) * ng],
+            );
             for g in 0..ng {
                 out[g] = (1.0 - w2) * a[g] + w2 * b[g];
             }
@@ -380,7 +383,10 @@ pub fn molar_mass_h2o() -> f64 {
     static M: OnceLock<f64> = OnceLock::new();
     *M.get_or_init(|| {
         let (mut am, mut a) = (0.0, 0.0);
-        for i in isotopologues().iter().filter(|i| i.molecule == molecule::H2O) {
+        for i in isotopologues()
+            .iter()
+            .filter(|i| i.molecule == molecule::H2O)
+        {
             am += i.abundance * i.molar_mass;
             a += i.abundance;
         }
@@ -471,13 +477,25 @@ mod tests {
         let names: Vec<&str> = m.gases.iter().map(|g| g.name.as_str()).collect();
         assert_eq!(
             names,
-            ["composite", "h2o", "o3", "co2", "ch4", "n2o", "cfc11", "cfc12"]
+            [
+                "composite",
+                "h2o",
+                "o3",
+                "co2",
+                "ch4",
+                "n2o",
+                "cfc11",
+                "cfc12"
+            ]
         );
         // One band, 0–3260 cm⁻¹ (stored as the first and last CKDMIP grid
         // points, single precision).
         assert_eq!(m.band_edges.len(), 1);
         assert!(m.band_edges[0].0 < 0.1 && (m.band_edges[0].1 - 326_000.0).abs() < 1.0);
-        assert!(matches!(m.gases[1].dependence, ConcDependence::Lut { n: 12, .. }));
+        assert!(matches!(
+            m.gases[1].dependence,
+            ConcDependence::Lut { n: 12, .. }
+        ));
         // CH4 relative to its CKDMIP present-day 1921 ppb (single precision).
         match m.gases[4].dependence {
             ConcDependence::RelativeLinear { reference } => {
@@ -509,7 +527,10 @@ mod tests {
             only.optical_depths(&layer(p, 1e5), &[t], &[x], 1e5, &mut tau);
             for g in 0..m.ng {
                 let k = gas.k[(it * m.np + ip) * m.ng + g];
-                assert!((tau[g] - k.max(0.0)).abs() <= 1e-12 * k.abs(), "{ip} {it} {g}");
+                assert!(
+                    (tau[g] - k.max(0.0)).abs() <= 1e-12 * k.abs(),
+                    "{ip} {it} {g}"
+                );
             }
             // Halfway in temperature: the mean of the two nodes.
             only.optical_depths(&layer(p, 1e5), &[t + 0.5 * m.d_t], &[x], 1e5, &mut tau);
@@ -560,6 +581,10 @@ mod tests {
 
     #[test]
     fn water_vapour_molar_mass() {
-        assert!((molar_mass_h2o() - 0.0180153).abs() < 2e-7, "{}", molar_mass_h2o());
+        assert!(
+            (molar_mass_h2o() - 0.0180153).abs() < 2e-7,
+            "{}",
+            molar_mass_h2o()
+        );
     }
 }
