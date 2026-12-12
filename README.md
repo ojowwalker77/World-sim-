@@ -323,6 +323,14 @@ Gates: growth under a −20 °C surface matches the Stefan solution within
 with salt conserved bit for bit and energy and water to round-off. Model
 card: `docs/models/sea-ice.md`.
 
+**Climate loop** (`worldsim-coupling::climate`)
+
+The Earth atmosphere (the weather work's preset) running over the planet's
+surface: oceans with sea ice and land on frozen, wet ground with snow,
+stepped together. The planet's water (air, clouds, oceans, ice, snow, soil
+and runoff) stays balanced to 10⁻¹³ of everything that moved over a day.
+Model card `docs/models/climate-loop.md`.
+
 **Atmosphere–surface coupling** (`worldsim-coupling::atmosphere_surface`)
 
 Land, ocean and sea ice under the global atmosphere: each step the

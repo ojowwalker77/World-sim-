@@ -59,6 +59,8 @@
 //!   planar shallow-water flow (`worldsim_fluids::shallow_water`) over a
 //!   field of Richards soil columns, with a closed volume ledger. Model
 //!   card: `surface-runoff-infiltration.md`.
+//! - [`climate`]: the global atmosphere stepped over the planet's surface,
+//!   with the global water budget. Model card: `climate-loop.md`.
 //! - [`atmosphere_surface`]: runs land and sea-ice tiles under the global
 //!   atmosphere (`worldsim_fluids::primitive`), exchanging fluxes and
 //!   implicit corrections each step. Model card:
@@ -74,6 +76,7 @@
 pub mod analytic;
 pub mod atmosphere_surface;
 pub mod budget;
+pub mod climate;
 pub mod conduction;
 pub mod conduction2d;
 mod enthalpy_column;
