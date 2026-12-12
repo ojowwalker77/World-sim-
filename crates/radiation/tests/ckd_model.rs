@@ -24,6 +24,15 @@ fn data(name: &str) -> String {
 /// Upward and downward fluxes of one CKDMIP profile with the mole fractions
 /// of CO₂, CH₄, N₂O, CFC-11, CFC-12 scaled by `scale`.
 fn ckd_fluxes(m: &CkdModel, p: &Profile, scale: [f64; 5]) -> (Vec<f64>, Vec<f64>) {
+    ckd_fluxes_with(m, p, scale, &AngularQuadrature::diffusivity(1.66))
+}
+
+fn ckd_fluxes_with(
+    m: &CkdModel,
+    p: &Profile,
+    scale: [f64; 5],
+    quad: &AngularQuadrature,
+) -> (Vec<f64>, Vec<f64>) {
     let nk = p.layers();
     let x: Vec<MoleFractions> = p
         .mole_fraction
@@ -54,7 +63,6 @@ fn ckd_fluxes(m: &CkdModel, p: &Profile, scale: [f64; 5]) -> (Vec<f64>, Vec<f64>
             f
         })
         .collect();
-    let quad = AngularQuadrature::diffusivity(1.66);
     let (mut up, mut dn) = (vec![0.0; nk + 1], vec![0.0; nk + 1]);
     let mut scratch = vec![0.0; nk + 1];
     for g in 0..ng {
@@ -313,5 +321,40 @@ fn column_interface_reproduces_the_direct_calculation() {
         );
         // Measured 0.18 and 0.24 W m⁻².
         assert!(worst < 0.5);
+    }
+}
+
+/// Independent data: the Evaluation-2 profiles, not used in training
+/// (ECMWF ecCKD page, confluence.ecmwf.int/x/XwU0Dw).
+/// CKDMIP published them with 4 angles only, from software whose n-stream
+/// upwelling was wrong (fixed in CKDMIP 1.1), so only downward fluxes are
+/// compared, with our 4-angle Gauss–Legendre quadrature.
+#[test]
+fn downward_fluxes_agree_on_the_independent_evaluation2_profiles() {
+    let m = CkdModel::lw_climate();
+    let profiles = ckdmip::parse_profiles(&data("evaluation2_profiles.txt")).unwrap();
+    let reference = ckdmip::parse_fluxes(&data("evaluation2_lw_fluxes.txt")).unwrap();
+    let quad = AngularQuadrature::gauss(4);
+    for name in ["present", "co2-560", "co2-2240", "ch4-3500"] {
+        let r = reference.iter().find(|s| s.name == name).unwrap();
+        let (mut sfc, mut all) = (vec![], vec![]);
+        for (c, p) in profiles.iter().enumerate() {
+            let nk = p.layers();
+            let (_, dn) = ckd_fluxes_with(m, p, r.scale, &quad);
+            sfc.push(dn[nk] - r.dn[c][nk]);
+            all.extend((0..=nk).map(|k| dn[k] - r.dn[c][k]));
+        }
+        let (s1, s2) = (stats(&sfc), stats(&all));
+        report(&format!("{name}: surface down"), &s1);
+        report(&format!("{name}: downward, all levels"), &s2);
+        // Measured (present): surface rms 0.77, max 2.6; all levels rms
+        // 0.37, max 9.0 at two half levels below layers where the water
+        // vapour mole fraction jumps by 2–3 orders of magnitude (columns 18
+        // and 44), where the correlated-k assumption is weakest.
+        assert!(
+            s1.rms < 1.2 && s1.max < 4.0 && s1.mean.abs() < 0.3,
+            "{name}"
+        );
+        assert!(s2.rms < 0.6 && s2.max < 12.0, "{name}");
     }
 }
