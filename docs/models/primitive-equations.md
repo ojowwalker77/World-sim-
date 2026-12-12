@@ -124,6 +124,12 @@ cloud-cover diagnostic `worldsim_fluids::cloud_cover::XuRandall` turns them
 into per-layer cloud fraction and liquid and ice water paths for radiation
 (model card `docs/models/cloud-cover.md`).
 
+`with_grid_point_water()` moves vapour and condensate on the Gaussian grid
+with the conservative, monotone flux-form semi-Lagrangian scheme instead of
+spectrally. Water then stays non-negative and its budget closes to
+round-off, with no truncation defect (model card
+`docs/models/tracer-transport.md`).
+
 ## Parameters
 None tuned. Test values (JW06): a = 6.371229 × 10⁶ m, Ω = 7.29212 × 10⁻⁵ s⁻¹,
 g = 9.80616 m s⁻², R = 287.0, c_p = 1004.5 J kg⁻¹ K⁻¹, p₀ = 10⁵ Pa.
