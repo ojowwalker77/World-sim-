@@ -291,3 +291,14 @@ periodic surface-energy-balance solution on a semi-infinite soil at first
 order in time; a 50 m slab follows its exact annual cycle within 0.35 %;
 salt, water and heat budgets close to round-off. Model card:
 `docs/models/surface-energy-balance.md`.
+
+**M7f Sea ice** (`worldsim-coupling::sea_ice`)
+
+Ice on the slab ocean: when the mixed layer reaches its TEOS-10 freezing
+point it freezes (frazil, then growth at the base), the ice conducts heat
+to a surface energy balance, melts at the surface and base, and drains
+back to the ocean, raising and lowering the ocean's salinity as it goes.
+Gates: growth under a −20 °C surface matches the Stefan solution within
+0.03 %; a two-year seasonal cycle freezes 2 m of ice and melts it out
+with salt conserved bit for bit and energy and water to round-off. Model
+card: `docs/models/sea-ice.md`.
