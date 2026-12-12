@@ -358,3 +358,57 @@ fn downward_fluxes_agree_on_the_independent_evaluation2_profiles() {
         assert!(s2.rms < 0.6 && s2.max < 12.0, "{name}");
     }
 }
+
+/// The U.S. Standard Atmosphere 1976 (AFGL constituents, CO₂ 330 ppmv):
+/// ecCKD against our line-by-line reference
+/// (`data/afgl/us_standard_1976_lbl_fluxes.txt`, `examples/afgl_longwave.rs`)
+/// for the clear-sky OLR and the instantaneous forcing of doubling CO₂ at
+/// the top, at the 11 km tropopause and at the surface, single angle.
+#[test]
+fn us_standard_atmosphere_olr_and_co2_doubling() {
+    use worldsim_radiation::afgl;
+    let m = CkdModel::lw_climate();
+    let p = afgl::atmosphere("us_standard_1976").unwrap().profile();
+    let nk = p.layers();
+    let text = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("data/afgl/us_standard_1976_lbl_fluxes.txt"),
+    )
+    .unwrap();
+    let mut cases: Vec<(String, Vec<f64>, Vec<f64>)> = vec![];
+    for l in text.lines() {
+        let mut it = l.split_whitespace();
+        match it.next() {
+            Some("case") => cases.push((it.next().unwrap().into(), vec![], vec![])),
+            Some("up") => cases.last_mut().unwrap().1 = it.map(|x| x.parse().unwrap()).collect(),
+            Some("dn") => cases.last_mut().unwrap().2 = it.map(|x| x.parse().unwrap()).collect(),
+            _ => {}
+        }
+    }
+    let lbl = |n: &str| cases.iter().find(|c| c.0 == n).unwrap();
+    let (a, b) = (lbl("co2x1-1angle"), lbl("co2x2-1angle"));
+    let (ua, da) = ckd_fluxes(m, &p, [1.0, 1.0, 1.0, 0.0, 0.0]);
+    let (ub, db) = ckd_fluxes(m, &p, [2.0, 1.0, 1.0, 0.0, 0.0]);
+    let trop = p.p_half.iter().position(|&x| x == 22_700.0).unwrap();
+    let net = |u: &[f64], d: &[f64], k: usize| u[k] - d[k];
+    let f_lbl = [
+        a.1[0] - b.1[0],
+        net(&a.1, &a.2, trop) - net(&b.1, &b.2, trop),
+        b.2[nk] - a.2[nk],
+    ];
+    let f_ckd = [
+        ua[0] - ub[0],
+        net(&ua, &da, trop) - net(&ub, &db, trop),
+        db[nk] - da[nk],
+    ];
+    eprintln!("OLR: line-by-line {:.2}, ecCKD {:.2}", a.1[0], ua[0]);
+    eprintln!(
+        "surface down: line-by-line {:.2}, ecCKD {:.2}",
+        a.2[nk], da[nk]
+    );
+    for (i, w) in ["top", "tropopause", "surface"].iter().enumerate() {
+        eprintln!(
+            "2xCO2 forcing at the {w}: line-by-line {:.3}, ecCKD {:.3}",
+            f_lbl[i], f_ckd[i]
+        );
+    }
+}
