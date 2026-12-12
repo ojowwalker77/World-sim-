@@ -32,6 +32,10 @@
 //!   detailed kinetics and thermochemistry, mixture-averaged transport and
 //!   low-Mach ideal-gas flow; the burning velocity is its eigenvalue. Model
 //!   card: `premixed-flame.md`.
+//! - [`surface`]: the lower boundary of the atmosphere: the skin energy
+//!   balance over land (a soil conduction column) and ocean (a TEOS-10
+//!   slab mixed layer), with implicit fluxes and exact energy and water
+//!   hand-over. Model card: `surface-energy-balance.md`.
 //! - [`analytic`]: exact solutions used as references (two bodies in
 //!   contact, the two-phase Neumann solution, the quenched cylinder) and
 //!   the error and Bessel functions.
@@ -49,4 +53,5 @@ pub mod fluid_solid;
 pub mod interface;
 pub mod phase_change;
 pub mod splitting;
+pub mod surface;
 pub mod thermoelastic;
