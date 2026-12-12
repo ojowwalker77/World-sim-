@@ -135,4 +135,5 @@ instant-rain-out path in the same saturated state drifts by
   reported above. Grid-point (semi-Lagrangian or flux-form) tracer
   transport would remove it.
 - Radiation does not yet see the cloud water.
-- No convection scheme: sub-grid convective clouds and rain are missing.
+- Convection (`convection.md`) rains out its condensate directly; it
+  does not feed this cloud water.

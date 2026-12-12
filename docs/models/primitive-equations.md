@@ -162,7 +162,8 @@ needs higher resolution than CI allows and is left as an offline check.
 
 ## Known limitations
 - Cloud water and warm rain are optional (`clouds.md`); there is no
-  ice microphysics or cloud fraction, and no convection scheme (at T21–T85 convection is sub-grid,
+  ice microphysics or cloud fraction. Convection is the simplified
+  Betts–Miller relaxation (`convection.md`), not a mass-flux scheme (at T21–T85 convection is sub-grid,
   so moist runs need one before they are realistic in the tropics).
   Rain leaves without reducing p_s (the mass sink, about 0.25 % of p_s per
   25 mm, is ignored, as in most hydrostatic models). Spectral truncation

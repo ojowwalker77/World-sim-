@@ -307,6 +307,8 @@ impl SurfaceExchange {
         self.sw_up += w * o.sw_up;
         self.lw_down += w * o.lw_down;
         self.lw_up += w * o.lw_up;
+        self.rain += w * o.rain;
+        self.snow += w * o.snow;
     }
 }
 
@@ -1122,6 +1124,10 @@ impl PrimitiveEquations {
             }
         }
         self.correction = None;
+        // Precipitation from column physics (convection) joins the total.
+        for (r, x) in self.rain.iter_mut().zip(&self.exchange) {
+            *r += (x.rain + x.snow) * h;
+        }
         if self.moisture.is_some_and(|m| m.condensation) {
             self.condense(h);
         }
