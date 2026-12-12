@@ -332,6 +332,7 @@ fn held_suarez_equilibrium_temperature_values() {
         // With T = 0 the tendency is k_T T_eq; with σ = 1, k_T = k_s cos⁴φ + k_a(1 − cos⁴φ).
         let col = ColumnState {
             time: 0.0,
+            dt: 0.0,
             lat,
             lon: 0.0,
             sigma: &[s],

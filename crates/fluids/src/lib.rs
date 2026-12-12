@@ -7,6 +7,7 @@
 //!
 //! Model card: `docs/models/compressible-flow.md`.
 
+pub mod boundary_layer;
 pub mod boussinesq;
 pub mod eos;
 pub mod flux;
