@@ -10,6 +10,7 @@
 //!   atmosphere with angular quadrature and linear-in-τ sources.
 //! - [`shortwave`]: two-stream multiple scattering (Meador–Weaver with
 //!   Zdunkowski PIFM coefficients), delta scaling and the adding method.
+//! - [`solar_spectrum`]: the TSIS-1 HSRS solar spectrum, 115 nm to 200 µm.
 //! - [`column`]: per-column fluxes and heating rates, the interface used
 //!   by the atmosphere core.
 //! - [`standard_atmosphere`]: the U.S. Standard Atmosphere, 1976.
@@ -17,6 +18,7 @@
 //!   partition sums.
 //! - [`lineshape`]: Faddeeva function, Voigt, Doppler and Lorentz profiles.
 //! - [`lbl`]: line-by-line absorption cross sections.
+//! - [`continuum`]: the MT_CKD 4.3 water-vapour continuum.
 //! - [`quadrature`]: Gauss–Legendre rules.
 //!
 //! Gas absorption (line-by-line reference here, a k-distribution next)
@@ -26,6 +28,7 @@
 //! `docs/models/gas-absorption.md`.
 
 pub mod column;
+pub mod continuum;
 pub mod hitran;
 pub mod lbl;
 pub mod lineshape;
@@ -35,4 +38,5 @@ pub mod quadrature;
 pub mod rayleigh;
 pub mod shortwave;
 pub mod solar;
+pub mod solar_spectrum;
 pub mod standard_atmosphere;
