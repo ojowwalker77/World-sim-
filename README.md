@@ -97,7 +97,10 @@ placed within 0.35 cells) match the SWASHES exact solutions; uniform flow
 settles to Manning's normal depth within 10⁻⁸. The UCO laboratory flume
 dam breaks (Zenodo 10527310) are matched within 4–5 % of the initial depth
 in six of seven experiments. Rain on a plane follows the kinematic-wave
-hydrograph within 0.13 %. Model card: `docs/models/shallow-water-planar.md`.
+hydrograph within 0.13 %. Optional Elder (κ/6 u* h) eddy viscosity for
+depth-scale turbulence; pier wakes shed vortices below a wake stability
+number of 0.1–0.2, as in shallow-water laboratory wakes. Model card:
+`docs/models/shallow-water-planar.md`.
 
 Rain soaking into soil (`worldsim_coupling::surface_runoff`): the surface
 flow over one Richards soil column per cell, with infiltration-excess
