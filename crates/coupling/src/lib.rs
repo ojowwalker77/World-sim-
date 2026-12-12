@@ -54,6 +54,10 @@
 //! - [`ground`]: soil water and heat together, with pore water freezing
 //!   and thawing ("freezing = drying", Dall'Amico et al. 2011), exact
 //!   water and energy balance. Model card: `frozen-ground.md`.
+//! - [`surface_runoff`]: rain, infiltration, Hortonian runoff and run-on:
+//!   planar shallow-water flow (`worldsim_fluids::shallow_water`) over a
+//!   field of Richards soil columns, with a closed volume ledger. Model
+//!   card: `surface-runoff-infiltration.md`.
 //! - [`atmosphere_surface`]: runs land and sea-ice tiles under the global
 //!   atmosphere (`worldsim_fluids::primitive`), exchanging fluxes and
 //!   implicit corrections each step. Model card:
@@ -83,4 +87,5 @@ pub mod soil;
 pub mod soil_water;
 pub mod splitting;
 pub mod surface;
+pub mod surface_runoff;
 pub mod thermoelastic;
