@@ -1,0 +1,203 @@
+# Model card: planar shallow water (rivers, floods, dam breaks)
+
+## Summary
+Depth-averaged free-surface flow over real terrain on a regular Cartesian
+grid (`worldsim_fluids::shallow_water::ShallowWater`): rivers, floodplains,
+dam breaks, wetting and drying shorelines, hydraulic jumps and standing
+waves behind obstacles. It gives the water depth h(x, y, t), the velocity
+(u, v) and the bed elevation z_b(x, y), which the renderer and later the
+hydrology coupling read.
+
+## Governing equations
+Saint-Venant (shallow-water) equations with bed slope and Manning friction
+(de Saint-Venant 1871; Vreugdenhil 1994, ch. 2; Toro 2001, ch. 3):
+```
+∂h/∂t  + ∂(hu)/∂x + ∂(hv)/∂y                           = 0
+∂(hu)/∂t + ∂(hu² + g h²/2)/∂x + ∂(huv)/∂y = −g h ∂z_b/∂x − g n² u |u| / h^{1/3}
+∂(hv)/∂t + ∂(huv)/∂x + ∂(hv² + g h²/2)/∂y = −g h ∂z_b/∂y − g n² v |u| / h^{1/3}
+```
+with |u| = √(u² + v²). The friction term is −g h S_f with the
+Gauckler–Manning–Strickler friction slope S_f = n² u|u| / h^{4/3}
+(Manning 1891; Chow 1959, §5-6).
+
+| Symbol | Meaning | SI unit |
+| --- | --- | --- |
+| h | water depth, h ≥ 0 | m |
+| u, v | depth-averaged velocity along x, y | m s⁻¹ |
+| z_b | bed elevation | m |
+| η = z_b + h | water-surface elevation | m |
+| g | gravitational acceleration (input, no default) | m s⁻² |
+| n | Manning roughness coefficient | s m⁻¹ᐟ³ |
+
+`n` has the fractional unit s m⁻¹ᐟ³, which `uom` cannot express, so it is a
+documented `f64`. The engine has no built-in value of g: callers pass it.
+
+## Sources
+- Hydrostatic reconstruction, well-balanced and positivity-preserving:
+  Audusse, Bouchut, Bristeau, Klein & Perthame, *SIAM J. Sci. Comput.* 25(6),
+  2050–2065 (2004), doi:10.1137/S1064827503431090 (first- and second-order
+  schemes, §2.1–2.4, including the centred source term of the second-order
+  scheme).
+- Approximate Riemann solvers, wave-speed estimates, dry-bed speeds, HLLC
+  for the shallow-water equations: Toro, *Shock-Capturing Methods for
+  Free-Surface Shallow Flows*, Wiley (2001), ch. 5 and 10; Einfeldt,
+  *SIAM J. Numer. Anal.* 25, 294–318 (1988) (HLLE speed bounds).
+- Analytic benchmarks: Delestre, Lucas, Ksinant, Darboux, Laguerre, Vo,
+  James & Cordier, "SWASHES: a compilation of shallow water analytic
+  solutions for hydraulic and environmental studies", *Int. J. Numer. Meth.
+  Fluids* 72, 269–300 (2013), doi:10.1002/fld.3741, read as arXiv:1110.0288v5
+  (retrieved 2026-12-12): bumps §3.1 (from Goutal & Maurel 1997), Stoker
+  §4.1.1, Ritter §4.1.2, Thacker 2-D §4.2.2.
+  - Ritter, *Z. Ver. Dtsch. Ing.* 36, 947–954 (1892).
+  - Stoker, *Water Waves*, Interscience (1957), pp. 333–341.
+  - Thacker, *J. Fluid Mech.* 107, 499–508 (1981).
+  - Goutal & Maurel, Proc. 2nd Workshop on Dam-Break Wave Simulation,
+    EDF HE-43/97/016/B (1997).
+- Manning's formula and normal depth: Chow, *Open-Channel Hydraulics*,
+  McGraw-Hill (1959), §5-6 and ch. 6.
+- Characteristic (Riemann-invariant) boundary conditions:
+  Bristeau & Coussin, INRIA RR-4282 (2001); Toro (2001) §8.
+- Strang splitting: Strang, *SIAM J. Numer. Anal.* 5, 506–517 (1968).
+- Conveyance-weighted distribution of a total inflow over a boundary
+  section, as HEC-RAS 2D does for its flow-hydrograph boundary (HEC-RAS 5.0
+  2D Modeling User's Manual, USACE 2016; summarised for v5.0.3 by Pauls,
+  Freese and Nichols, 2017, retrieved 2026-12-12). HEC-RAS sets the level
+  from a normal-depth estimate; here the current depth of each boundary cell
+  is used, with Manning conveyance per unit width K = h^{5/3}/n (Chow 1959).
+
+## Parameters
+| Symbol | Meaning | Value | Unit | Uncertainty | Source |
+| --- | --- | --- | --- | --- | --- |
+| g | gravity | caller input | m s⁻² | — | — |
+| n | Manning roughness, per cell | caller input (e.g. 0.025–0.035 clean natural channel) | s m⁻¹ᐟ³ | ± ~20 % | Chow 1959 Table 5-6 |
+| CFL | Courant number Δt (a_x/Δx + a_y/Δy) | 0.45 default, ≤ 0.5 | 1 | — | positivity of MUSCL-HR, Audusse et al. 2004 |
+| h_dry | depth below which the velocity is set to zero | 10⁻⁶ m default | m | numerical | see below |
+
+`h_dry` is a numerical cut-off, not a tuned physical coefficient. Below a
+few millimetres (capillary length of water ≈ 2.7 mm) a sheet is no longer
+governed by the shallow-water equations anyway; at 1 µm the cut only stops
+velocities of vanishing films from dividing by zero. Mass is never removed
+by it; the momentum of such films is set to zero.
+
+## Validity range
+Hydrostatic pressure (horizontal scales ≫ depth, weak vertical
+acceleration), well-mixed vertical velocity profile, incompressible water of
+uniform density. Bores and hydraulic jumps are captured as discontinuities
+satisfying the Rankine–Hugoniot conditions (their internal structure is not
+resolved). No Coriolis force (river and city scales), no wind stress, no
+turbulent horizontal viscosity, no sediment transport. Steep fronts of
+dispersive waves (undular bores) are not represented (would need Boussinesq
+terms).
+
+## Conserved quantities
+- Water volume exactly (finite-volume form; closed basin drift at round-off,
+  ≤ 10⁻¹² relative). Open boundaries: the change of volume equals the
+  integrated boundary fluxes (ledger kept by the solver).
+- Lake at rest (η = const, u = 0) over any bed, wet or partly dry, is
+  preserved to round-off (well-balanced property of the hydrostatic
+  reconstruction).
+- h ≥ 0 at every step (positivity under the CFL limit).
+- Momentum is conserved by the flux form except for bed slope, friction
+  and the momentum of films thinner than h_dry.
+
+## Numerical method
+Cell-centred finite volumes on a uniform grid, two ghost layers.
+- Reconstruction: MUSCL (van Leer 1979) with a slope limiter of h, u, v
+  and η = h + z_b; the bed at faces is z = η − h (Audusse et al. 2004 §2.4).
+  Default limiter: van Leer's harmonic limiter (minmod, MC and first order
+  available). All keep face depths ≥ 0 because |slope| ≤ 2 min(|a|, |b|).
+  Van Leer is the default because steady river flows settle to a residual
+  about 10³ times smaller than with minmod: TVD limiters switch at extrema
+  and shocks, so the steady residual stalls at a small limit cycle instead
+  of machine zero (Venkatakrishnan, *AIAA J.* 33, 2333–2336, 1995). With
+  van Leer at 400 cells the subcritical bump settles to a residual of
+  8 × 10⁻⁶ and an L1 drift of 2 × 10⁻⁹ per 100 s; a hydraulic jump keeps
+  flickering within its cell.
+- Hydrostatic reconstruction at each face: z* = max(z_L, z_R),
+  h*_{L,R} = max(0, h_{L,R} + z_{L,R} − z*), flux F(U*_L, U*_R) plus the
+  correction g/2 (h² − h*²) on each side, plus the centred source
+  g/2 (h_W + h_E)(z_W − z_E) in each cell.
+- Numerical flux: HLLC (Toro 2001 §10.4) with Einfeldt (HLLE) wave-speed
+  bounds and Toro's dry-bed speeds (u − 2c, u + 2c).
+- Time: SSP-RK2 (Heun; Shu & Osher 1988) for the hyperbolic part,
+  Δt = CFL / max(a_x/Δx + a_y/Δy), a = maximum face wave speed.
+- Friction: Strang-split half steps, each solved exactly. With h fixed the
+  friction subproblem d**u**/dt = −g n² |**u**| **u** / h^{4/3} keeps the
+  direction of **u** and gives |**u**|(t) = |**u**₀| / (1 + g n² |**u**₀| t / h^{4/3}),
+  so the update is unconditionally stable and never reverses the flow.
+- Boundaries per side: wall (mirror), open (zero gradient), periodic,
+  stage (water-surface elevation held in the ghost cells over their own
+  bed, so a lake at that level stays at rest; normal velocity from the
+  outgoing Riemann invariant u_n − 2c), discharge (prescribed total inflow,
+  m³ s⁻¹) and normal depth (Manning rating q = h^{5/3} √S / n of the
+  boundary cell, for rivers leaving the domain). For discharge and normal
+  depth the mass flux through the boundary face is imposed exactly; the
+  momentum flux comes from the Riemann solution with a ghost state (depth
+  from the outgoing invariant for discharge). On every side except walls
+  (mirror) and periodic sides the bed continues linearly into the ghost
+  cells, so a uniform slope passes the boundary unchanged. A discharge is
+  shared among wet boundary cells in
+  proportion to their conveyance h^{5/3}/n (h^{5/3} if a cell is
+  frictionless); if the whole section is dry, it enters through the
+  lowest boundary cells.
+- Lines are processed in parallel (rayon); each cell's result is assembled
+  in a fixed order, so runs are bit-identical for any thread count.
+
+## Verification
+Tolerances were fixed before the comparisons were run. Benchmarks and
+parameters from SWASHES (g = 9.81 m s⁻²). Results with the default van Leer
+limiter and CFL 0.45; test file `crates/fluids/tests/shallow_water.rs`.
+
+| Test | Reference | Tolerance | Status |
+| --- | --- | --- | --- |
+| Lake at rest, immersed and emerged bump (SWASHES 3.1.1–2), 3 limiters, 2000 steps | exact rest state | max |η − η₀| ≤ 10⁻¹² m on wet cells, |u|, |v| ≤ 10⁻¹² m s⁻¹ | pass (≤ 1.1 × 10⁻¹⁶ m, ≤ 3.6 × 10⁻¹⁵ m s⁻¹) |
+| Lake at rest, 64² random bed, 1406 dry island cells, 2000 steps | exact rest state | same | pass (1.1 × 10⁻¹⁶ m, 1.8 × 10⁻¹⁵ m s⁻¹) |
+| Thacker exact solutions | PDE residual by finite differences | ≤ 10⁻⁶ relative | pass (2.6 × 10⁻¹⁰) |
+| Ritter dry dam break, h_l = 5 mm, t = 6 s | exact | L1(h) / L1(h_exact) ≤ 2 % at 800 cells; order ≥ 0.6 (200→800) | pass (0.10 %; 0.87) |
+| Stoker wet dam break, h_l = 5 mm, h_r = 1 mm, t = 6 s | exact | L1 ≤ 1 % at 800 cells; order ≥ 0.7; bore within 2 Δx | pass (0.074 %; 1.03; 0.22 Δx) |
+| Subcritical flow over a bump, q = 4.42 m² s⁻¹, h_out = 2 m | Bernoulli | L1 ≤ 10⁻³ at 400 cells, order ≥ 1.5 (100→400) | pass (6.3 × 10⁻⁶; 2.20) |
+| same, cell discharge h u | q | see note 1 | L1 6.7 × 10⁻⁶ at 400 cells, decreasing at order 2.1 |
+| Transcritical flow, no shock, q = 1.53 m² s⁻¹ | Bernoulli through critical depth | L1 ≤ 1 % at 400 cells; order ≥ 0.9 | pass (5.0 × 10⁻⁵; 2.01) |
+| Transcritical flow with hydraulic jump, q = 0.18 m² s⁻¹, h_out = 0.33 m | Bernoulli + Rankine–Hugoniot | jump within 3 Δx at 400 cells; L1 ≤ 2 % | pass (0.35 Δx; 0.063 %) |
+| Uniform flow on a slope with Manning friction (S = 10⁻³, n = 0.03, q = 1 m² s⁻¹), from still water at h_n/2 | normal depth (n q / √S)^{3/5} = 0.968886 m | ≤ 10⁻⁴ relative in the interior | pass (8.1 × 10⁻⁶; see note 2) |
+| Thacker planar surface in a paraboloid (SWASHES 4.2.2), 1 period | exact, moving shoreline | L1 ≤ 5 % at 200²; order ≥ 0.7 (50→200) | pass (0.44 %; 1.52) |
+| Thacker radially symmetric paraboloid (SWASHES 4.2.2), 1 period | exact | L1 ≤ 5 % at 200²; order ≥ 0.7 | pass (0.46 %; 1.63) |
+| Closed-basin volume, Thacker planar, 3 periods | exact conservation | ≤ 10⁻¹² relative | pass (6.5 × 10⁻¹⁵) |
+| Open-boundary volume ledger (filling transient) | ΔV = ∫ boundary fluxes | ≤ 10⁻¹² relative | pass (agrees to all printed digits) |
+| Discharge boundary into a closed flume, 30 s | ΔV = Q t | ≤ 10⁻¹² relative | pass |
+| River 60 m wide past three bridge piers, Q = 300 m³ s⁻¹, steady | continuity: section discharge = Q | ≤ 10⁻³ | pass (300.0000 m³ s⁻¹ both sections) |
+| Positivity, every test | h ≥ 0 | always | pass |
+| Circular dam break on a cone | x ↔ y symmetry; x mirror | bit-identical; ≤ 10⁻¹² m | pass (0 m) |
+| Same steady run along x and along y | orientation independence | bit-identical | pass |
+| Determinism: 1 thread vs 4 | same bits | bit-identical | pass |
+
+Note 1 (deviation from the pre-registration). The card first required the
+cell discharge h u of the subcritical case to be uniform to 10⁻⁶. That was
+mis-specified: the finite-volume scheme makes the *face* fluxes uniform at
+steady state, while a cell's h u differs from them by the truncation error
+(largest at the kinks of the bump bed at x = 8 and 12 m, where it converges
+at first order). The test now checks that the cell discharge error is
+≤ 10⁻³ (L1) and decreases with refinement.
+
+Note 2. The first implementation used zero-gradient bed ghosts and ghost
+depths for discharge and normal-depth boundaries; the interior error was
+1.5 × 10⁻³, coming from O(Δt) boundary mismatches that propagated up the
+backwater curve (decay length ~h/S ≈ 1 km). With linear bed extrapolation
+and exactly imposed boundary mass fluxes the interior error is 8 × 10⁻⁶ and
+falls as Δt² (8.1, 2.0, 0.5 × 10⁻⁶ for CFL 0.45, 0.225, 0.1125); the two
+boundary cells keep errors of a few 10⁻⁴, also falling as Δt².
+
+## Known limitations
+- No laboratory or field benchmark yet (candidates: Soares-Frazão & Zech
+  2007 dam break past an isolated building; Soares-Frazão & Zech 2008
+  idealised city; Malpasset dam break 1959 field data).
+- No turbulence closure: eddies shed behind bridge piers come only from
+  numerical viscosity, so their size and frequency are not physical. Standing
+  waves, hydraulic jumps and bow waves at piers come from the equations and
+  are physical within the shallow-water assumptions.
+- Hydrostatic: no dispersive (Boussinesq/Serre) waves; wind ripples are not
+  represented and must come from elsewhere.
+- No rain, infiltration or evaporation sources yet (planned coupling with
+  the soil-water model).
+- Explicit time stepping: Δt ∝ Δx / √(gh), so very deep water on fine grids
+  is expensive.

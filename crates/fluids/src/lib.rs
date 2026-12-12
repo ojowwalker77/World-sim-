@@ -18,6 +18,7 @@ pub mod poisson;
 pub mod primitive;
 pub mod radiative_heating;
 pub mod riemann;
+pub mod shallow_water;
 pub mod solver;
 pub mod sphere;
 pub mod surface_layer;
