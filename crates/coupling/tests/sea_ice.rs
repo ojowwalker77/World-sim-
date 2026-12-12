@@ -114,6 +114,8 @@ fn annual_cycle(snow_as_rain: bool) -> (f64, usize) {
     let mut max_snow = 0.0f64;
     let mut open_days_year2 = 0usize;
     let mut worst = 0.0f64;
+    let h0 = s.enthalpy();
+    let (mut stored, mut gross) = (0.0, 0.0);
     let steps_per_day = (DAY / dt) as usize;
     for n in 0..(2 * 365 * steps_per_day) {
         let day = n as f64 * dt / DAY;
@@ -128,6 +130,8 @@ fn annual_cycle(snow_as_rain: bool) -> (f64, usize) {
         let residual =
             x.shortwave_absorbed + lw_net - x.sensible - x.latent - x.snowmelt - x.storage;
         worst = worst.max(residual.abs());
+        stored += dt * x.storage;
+        gross += dt * x.storage.abs();
         water += dt * (f.rain + f.snow - x.evaporation);
         max_thick = max_thick.max(s.ice_thickness().unwrap());
         max_snow = max_snow.max(s.snow.depth());
@@ -145,6 +149,9 @@ fn annual_cycle(snow_as_rain: bool) -> (f64, usize) {
     );
     assert_eq!(s.salt(), salt);
     assert!((s.total_mass() - m0 - water).abs() < 1e-9 * m0);
+    let heat = s.enthalpy() - h0 - stored - s.water_enthalpy();
+    eprintln!("heat ledger residual {heat:.3e} J/m2 of {gross:.3e} J/m2 stored, H0 {h0:.3e}");
+    assert!(heat.abs() < 1e-12 * (gross + h0.abs()));
     // Pre-registered: skin balance closed to 1e-6 W m⁻² (Newton tolerance)
     // with storage measured from the total enthalpy change.
     assert!(worst < 1e-6);

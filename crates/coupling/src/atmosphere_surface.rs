@@ -200,10 +200,15 @@ impl PlanetSurface {
                 air_temperature: air[i].temperature,
                 wind_speed: air[i].wind_speed,
             };
-            let out = match tile {
+            let mut out = match tile {
                 SurfaceTile::Land { column, .. } => column.step(dt, &f)?,
                 SurfaceTile::Ocean { slab, .. } => slab.step(dt, &f)?,
             };
+            // The atmosphere radiated with the skin it was shown; the
+            // surface emitted from its new skin. The difference goes to the
+            // atmosphere with the sensible-heat correction, so the energy
+            // that crossed the interface is the same on both sides.
+            out.correction[0] += out.longwave_up - x.lw_up;
             corrections.push(out.correction);
             self.last[i] = Some(out);
         }

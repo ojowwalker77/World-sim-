@@ -44,8 +44,14 @@ Surface tiles are stable and accurate (first order) up to 1 h steps; the
 atmosphere sets its own limit (semi-implicit, ~6900 s at T21 L10 from rest).
 
 ## Conserved quantities
-Water, to round-off of the ledgers. Energy closure across the interface
-and at the top of the atmosphere is not yet booked (see limitations).
+Water, to round-off of the ledgers. Surface heat, tile by tile: the
+change of each tile's enthalpy is the heat its skin passed down plus the
+enthalpy fresh water carried in. At the interface the atmosphere radiated
+with the skin it was shown while the surface emitted from its new skin;
+the difference ε σ (T_s¹⁴ − T_s⁰⁴) is added to the sensible-heat correction,
+so the energy that crossed the interface is the same on both sides.
+Closure through the atmosphere (its condensation heating and the
+reference state of water in it) is not yet booked (see limitations).
 
 ## Numerical method
 Sequential coupling, first order in time (the surface answers the
@@ -57,7 +63,8 @@ Tolerances fixed before the runs.
 
 | Test | Reference | Tolerance | Status |
 | --- | --- | --- | --- |
-| Earth preset T10 L8, grey radiation, 1 day in 1 h steps, land on loam ground in one sector, slab ocean with polar ice elsewhere | W constant | 1e-9 of the gross water exchanged (∫∫ (\|E\| + P) dA dt); changes summed part by part, the surface tile by tile* | pass: 7.7e-14 (−429 kg of 5.6×10¹⁵ kg) |
+| Earth preset T10 L8, grey radiation, 1 day in 1 h steps, land on loam ground in one sector, slab ocean with polar ice elsewhere | W constant | 1e-9 of the gross water exchanged (∫∫ (\|E\| + P) dA dt); changes summed part by part, the surface tile by tile* | pass: 9.3e-14 (−518 kg of 5.6×10¹⁵ kg) |
+| Same run, surface heat: land (soil + snow) and ocean (slab + ice + snow), tile by tile | ΔH = Σ storage Δt + water enthalpy | 1e-9 of Σ \|storage\| Δt | pass (6.7e-16) |
 | Same run | runs without error; every skin temperature within 180–340 K | — | pass: 256.5–301.3 K |
 
 \* Amended before the gate was applied: the first run (2 days, 30 min
