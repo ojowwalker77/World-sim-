@@ -24,7 +24,9 @@ use worldsim_radiation::lbl_longwave::{fluxes, Settings, GROUPS};
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 3 {
-        eprintln!("usage: ckdmip_longwave LINES_DIR OUT_FILE [COLUMNS] [ANGLES] [SAMPLE] [BUDGET_CM]");
+        eprintln!(
+            "usage: ckdmip_longwave LINES_DIR OUT_FILE [COLUMNS] [ANGLES] [SAMPLE] [BUDGET_CM]"
+        );
         std::process::exit(2);
     }
     let dir = std::path::Path::new(&args[1]);
@@ -52,18 +54,31 @@ fn main() {
         // Only what the longwave range (0–3260 cm⁻¹ plus the 25 cm⁻¹ cut-off) can use.
         let lw: String = text
             .lines()
-            .filter(|l| l.get(3..15).and_then(|s| s.trim().parse::<f64>().ok()).is_some_and(|v| v < 3300.0))
+            .filter(|l| {
+                l.get(3..15)
+                    .and_then(|s| s.trim().parse::<f64>().ok())
+                    .is_some_and(|v| v < 3300.0)
+            })
             .map(|l| format!("{l}\n"))
             .collect();
         lines.extend(parse_par(&lw).unwrap());
     }
-    eprintln!("{} lines read in {:.1} s", lines.len(), t0.elapsed().as_secs_f64());
+    eprintln!(
+        "{} lines read in {:.1} s",
+        lines.len(),
+        t0.elapsed().as_secs_f64()
+    );
 
     // Scenarios without CFC changes; scale per group (base, CO₂, CH₄, N₂O).
-    let scen: Vec<&ckdmip::Scenario> = reference
+    // Plus each well-mixed gas removed (the forcing of CKDMIP's Table 4).
+    let mut scen: Vec<(String, [f64; 5])> = reference
         .iter()
         .filter(|s| s.scale[3] == 1.0 && s.scale[4] == 1.0)
+        .map(|s| (s.name.clone(), s.scale))
         .collect();
+    scen.push(("co2-0".into(), [0.0, 1.0, 1.0, 1.0, 1.0]));
+    scen.push(("ch4-0".into(), [1.0, 0.0, 1.0, 1.0, 1.0]));
+    scen.push(("n2o-0".into(), [1.0, 1.0, 0.0, 1.0, 1.0]));
     let mut settings = Settings::ckdmip();
     settings.angles = angles;
     if let Some(v) = sample {
@@ -74,11 +89,11 @@ fn main() {
     }
     settings.scenarios = scen
         .iter()
-        .map(|s| {
+        .map(|(_, scale)| {
             let mut g = [1.0; GROUPS];
-            g[1] = s.scale[0];
-            g[2] = s.scale[1];
-            g[3] = s.scale[2];
+            g[1] = scale[0];
+            g[2] = scale[1];
+            g[3] = scale[2];
             g
         })
         .collect();
@@ -105,16 +120,33 @@ fn main() {
     }
 
     let mut out = String::new();
-    writeln!(out, "# worldsim-radiation line-by-line longwave fluxes of the CKDMIP Evaluation-1 profiles").unwrap();
+    writeln!(
+        out,
+        "# worldsim-radiation line-by-line longwave fluxes of the CKDMIP Evaluation-1 profiles"
+    )
+    .unwrap();
     writeln!(out, "# (examples/ckdmip_longwave.rs, {angles} Gauss-Legendre angles; HITRAN2024 lines, MT_CKD 4.3).").unwrap();
-    writeln!(out, "# Same layout as evaluation1_lw_fluxes.txt; 'toa_spectrum c ...' is the present-day").unwrap();
-    writeln!(out, "# upward flux at the top per 5 cm-1 block from 0 to 3260 cm-1, W m-2.").unwrap();
-    for (si, s) in scen.iter().enumerate() {
-        writeln!(out, "scenario {}", s.name).unwrap();
-        writeln!(out, "scale {}", s.scale.map(|v| format!("{v:.9}")).join(" ")).unwrap();
+    writeln!(
+        out,
+        "# Same layout as evaluation1_lw_fluxes.txt; 'toa_spectrum c ...' is the present-day"
+    )
+    .unwrap();
+    writeln!(
+        out,
+        "# upward flux at the top per 5 cm-1 block from 0 to 3260 cm-1, W m-2."
+    )
+    .unwrap();
+    for (si, (name, scale)) in scen.iter().enumerate() {
+        writeln!(out, "scenario {name}").unwrap();
+        writeln!(out, "scale {}", scale.map(|v| format!("{v:.9}")).join(" ")).unwrap();
         for (c, f) in &results {
             let f = &f[si];
-            let row = |v: &[f64]| v.iter().map(|x| format!("{x:.6}")).collect::<Vec<_>>().join(" ");
+            let row = |v: &[f64]| {
+                v.iter()
+                    .map(|x| format!("{x:.6}"))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            };
             let nk = f.up[0].len() - 1;
             writeln!(out, "up {c} {}", row(&f.total_up())).unwrap();
             writeln!(out, "dn {c} {}", row(&f.total_dn())).unwrap();
@@ -123,7 +155,12 @@ fn main() {
             writeln!(out, "band_toa_up {c} {}", row(&toa)).unwrap();
             writeln!(out, "band_surface_dn {c} {}", row(&sfc)).unwrap();
             if si == 0 {
-                let sp = f.block_toa_up.iter().map(|x| format!("{x:.9e}")).collect::<Vec<_>>().join(" ");
+                let sp = f
+                    .block_toa_up
+                    .iter()
+                    .map(|x| format!("{x:.9e}"))
+                    .collect::<Vec<_>>()
+                    .join(" ");
                 writeln!(out, "toa_spectrum {c} {sp}").unwrap();
             }
         }

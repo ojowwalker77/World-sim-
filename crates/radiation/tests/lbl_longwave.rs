@@ -119,12 +119,16 @@ fn weak_line_removes_two_pi_b_times_its_area() {
     let layer = &col.layers[0];
     let g = l.lorentz_hwhm(100.0, layer.pressure, layer.pressure * 1e-9);
     let (half_range, cut) = (500.0, 2500.0);
-    let fraction = 2.0 / PI * (half_range / g).atan() - 2.0 * half_range * g / (PI * (cut * cut + g * g));
+    let fraction =
+        2.0 / PI * (half_range / g).atan() - 2.0 * half_range * g / (PI * (cut * cut + g * g));
     let area = layer.amounts[0] * l.intensity(100.0) * fraction;
     let expected = 2.0 * PI * radiance_wavenumber(l.nu, 300.0) * area;
     // Remaining: second-order τ term (τ_peak ~ 10⁻⁴), layer emission
     // (10⁻⁴), curvature of B over the range.
-    assert!(((deficit - expected) / expected).abs() < 2e-4, "{deficit} {expected}");
+    assert!(
+        ((deficit - expected) / expected).abs() < 2e-4,
+        "{deficit} {expected}"
+    );
 }
 
 #[test]

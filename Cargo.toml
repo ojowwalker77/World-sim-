@@ -76,3 +76,8 @@ opt-level = 3
 # (no fast-math in Rust).
 [profile.dev.package.worldsim-radiation]
 opt-level = 3
+
+# The CKDMIP reproduction test decompresses the vendored HITRAN line lists
+# (xz); an unoptimised decoder would take minutes.
+[profile.dev.package.lzma-rs]
+opt-level = 3

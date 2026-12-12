@@ -414,8 +414,7 @@ fn block_optical_depths(
                 .fold(f64::INFINITY, f64::min);
             let h_max = (w_min / s.sample).min(s.max_h0);
             let mut m = 0u32;
-            while block.step * (1u64 << (m + 1)) as f64 <= h_max && (1usize << (m + 1)) < block.n
-            {
+            while block.step * (1u64 << (m + 1)) as f64 <= h_max && (1usize << (m + 1)) < block.n {
                 m += 1;
             }
             let h0 = block.step * (1u64 << m) as f64;
@@ -526,8 +525,8 @@ fn block_fluxes(block: &Block, col: &Column, tau: &[Vec<Vec<f64>>], s: &Settings
                 }
                 dn_surface += wt[a] * i;
             }
-            let i_surface =
-                col.emissivity * b_surf + (1.0 - col.emissivity) * dn_surface / std::f64::consts::PI;
+            let i_surface = col.emissivity * b_surf
+                + (1.0 - col.emissivity) * dn_surface / std::f64::consts::PI;
             for a in 0..na {
                 let mut i = i_surface;
                 rad[nk] = i;
@@ -687,7 +686,16 @@ mod tests {
                     .collect();
                 let bs = radiance_wavenumber(nu, 295.0) * block.step;
                 fluxes_no_scattering(
-                    &quad, &t, &bl, &bh, bs, 0.9, 0.0, &mut up, &mut dn, &mut scratch,
+                    &quad,
+                    &t,
+                    &bl,
+                    &bh,
+                    bs,
+                    0.9,
+                    0.0,
+                    &mut up,
+                    &mut dn,
+                    &mut scratch,
                 );
             }
             for k in 0..4 {

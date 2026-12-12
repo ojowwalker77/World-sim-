@@ -101,10 +101,17 @@ fn errors(a: &[f64], b: &[f64]) -> (f64, f64) {
 fn output_on_level_zero_is_exact_near_every_line() {
     // h₀ equal to the output spacing: every output point is a level-0
     // node, so only the far-wing interpolation contributes error.
-    for (pedestal, seed) in [(Pedestal::Constant, 1), (Pedestal::Quadratic, 2), (Pedestal::None, 3)] {
+    for (pedestal, seed) in [
+        (Pedestal::Constant, 1),
+        (Pedestal::Quadratic, 2),
+        (Pedestal::None, 3),
+    ] {
         let c = case(400, 0.1, (1e-3, 10.0), pedestal, seed);
         let (local, max) = errors(&multigrid(&c, 0), &direct(&c));
-        assert!(local < 1e-4 && max < 1e-6, "{pedestal:?}: {local:e} {max:e}");
+        assert!(
+            local < 1e-4 && max < 1e-6,
+            "{pedestal:?}: {local:e} {max:e}"
+        );
     }
 }
 
@@ -170,7 +177,11 @@ fn tail_fraction_is_an_upper_bound() {
             s += w * l.profile(r + i as f64 * h, &shape);
         }
         let tail = 2.0 * (s * h / 3.0 + (0.05 / std::f64::consts::PI) / big);
-        assert!(tail <= l.tail_fraction(r), "r = {r}: {tail} > {}", l.tail_fraction(r));
+        assert!(
+            tail <= l.tail_fraction(r),
+            "r = {r}: {tail} > {}",
+            l.tail_fraction(r)
+        );
     }
 }
 

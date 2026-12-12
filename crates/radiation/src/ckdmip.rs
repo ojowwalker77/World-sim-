@@ -124,7 +124,10 @@ pub fn parse_profiles(text: &str) -> Result<Vec<Profile>, String> {
     }
     for p in &out {
         if p.p_half.len() != p.p_layer.len() + 1 {
-            return Err(format!("column {}: half levels do not bracket layers", p.index));
+            return Err(format!(
+                "column {}: half levels do not bracket layers",
+                p.index
+            ));
         }
     }
     Ok(out)

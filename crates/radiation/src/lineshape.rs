@@ -201,7 +201,12 @@ mod tests {
                 }
                 let a = faddeeva_asymptotic(z);
                 let w = faddeeva_weideman(z);
-                assert!(((a.re - w.re) / w.re).abs() < 1e-13, "{z}: {} {}", a.re, w.re);
+                assert!(
+                    ((a.re - w.re) / w.re).abs() < 1e-13,
+                    "{z}: {} {}",
+                    a.re,
+                    w.re
+                );
                 assert!(((a.im - w.im) / w.re.hypot(w.im)).abs() < 1e-13, "{z}");
             }
         }
@@ -218,7 +223,12 @@ mod tests {
                 for z in [Complex64::new(x, y), Complex64::new(-x, y)] {
                     let a = faddeeva_asymptotic(z);
                     let c = faddeeva_wing(z);
-                    assert!(((a.re - c.re) / c.re).abs() < 1e-12, "{z}: {} {}", a.re, c.re);
+                    assert!(
+                        ((a.re - c.re) / c.re).abs() < 1e-12,
+                        "{z}: {} {}",
+                        a.re,
+                        c.re
+                    );
                     assert!(((a.im - c.im) / c.im).abs() < 1e-12, "{z}");
                 }
             }

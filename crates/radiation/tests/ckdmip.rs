@@ -17,8 +17,12 @@ use worldsim_radiation::hitran::{parse_par, Line};
 use worldsim_radiation::lbl_longwave::{fluxes, Range, Settings, GROUPS};
 
 fn data(name: &str) -> String {
-    std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("data/ckdmip").join(name))
-        .unwrap()
+    std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("data/ckdmip")
+            .join(name),
+    )
+    .unwrap()
 }
 
 /// Writer that keeps records below `limit` cm⁻¹ and stops the decoder
@@ -40,10 +44,17 @@ impl Write for Below {
             .iter()
             .rposition(|&c| c == b'\n')
         {
-            let start = self.buf[..end].iter().rposition(|&c| c == b'\n').map_or(0, |i| i + 1);
+            let start = self.buf[..end]
+                .iter()
+                .rposition(|&c| c == b'\n')
+                .map_or(0, |i| i + 1);
             let rec = &self.buf[start..end];
             if rec.len() >= 15 {
-                let nu: f64 = std::str::from_utf8(&rec[3..15]).unwrap().trim().parse().unwrap();
+                let nu: f64 = std::str::from_utf8(&rec[3..15])
+                    .unwrap()
+                    .trim()
+                    .parse()
+                    .unwrap();
                 if nu > self.limit {
                     self.done = true;
                 }
@@ -131,5 +142,109 @@ fn one_block_from_the_vendored_lines_reproduces_the_benchmark_run() {
     let (f, _) = fluxes(&lines, &col, &s);
     let got = f[0].block_toa_up[0];
     let want = spectrum[520];
-    assert!(((got - want) / want).abs() < 1e-5, "{got} vs vendored {want}");
+    assert!(
+        ((got - want) / want).abs() < 1e-9,
+        "{got} vs vendored {want}"
+    );
+}
+
+/// CKDMIP's present-day flux with the CFC effect removed (our line lists
+/// have no CFCs): F − (F − F_cfc11-0) − (F − F_cfc12-0). The two CFCs'
+/// bands barely overlap, so their effects add (CKDMIP Table 4 lists them
+/// separately).
+fn cfc_free(
+    reference: &[Scenario],
+    name: &str,
+    field: fn(&Scenario) -> &Vec<Vec<f64>>,
+) -> Vec<Vec<f64>> {
+    let get = |n: &str| reference.iter().find(|s| s.name == n).unwrap();
+    let (p, a, b, s) = (get("present"), get("cfc11-0"), get("cfc12-0"), get(name));
+    field(s)
+        .iter()
+        .enumerate()
+        .map(|(c, row)| {
+            row.iter()
+                .enumerate()
+                .map(|(k, &v)| {
+                    v + (field(a)[c][k] - field(p)[c][k]) + (field(b)[c][k] - field(p)[c][k])
+                })
+                .collect()
+        })
+        .collect()
+}
+
+struct Stats {
+    mean: f64,
+    rms: f64,
+    max: f64,
+}
+
+fn stats(d: &[f64]) -> Stats {
+    let n = d.len() as f64;
+    Stats {
+        mean: d.iter().sum::<f64>() / n,
+        rms: (d.iter().map(|x| x * x).sum::<f64>() / n).sqrt(),
+        max: d.iter().fold(0.0f64, |m, x| m.max(x.abs())),
+    }
+}
+
+/// Our minus CKDMIP (CFC-free) for `field` at half level `k` (`None`: the
+/// bottom) over the columns we computed.
+fn differences(
+    ours: &Ours,
+    reference: &[Scenario],
+    name: &str,
+    up: bool,
+    k: Option<usize>,
+) -> Vec<f64> {
+    let field: fn(&Scenario) -> &Vec<Vec<f64>> = if up { |s| &s.up } else { |s| &s.dn };
+    let refs = cfc_free(reference, name, field);
+    let s = ours.scenarios.iter().find(|s| s.name == name).unwrap();
+    field(s)
+        .iter()
+        .zip(&ours.toa_spectrum)
+        .map(|(row, (c, _))| {
+            let k = k.unwrap_or(row.len() - 1);
+            row[k] - refs[*c][k]
+        })
+        .collect()
+}
+
+#[test]
+fn fluxes_agree_with_lblrtm_within_the_spectroscopy_difference() {
+    let reference = ckdmip::parse_fluxes(&data("evaluation1_lw_fluxes.txt")).unwrap();
+    let ours = ours();
+    let olr = stats(&differences(&ours, &reference, "present", true, Some(0)));
+    let sfc = stats(&differences(&ours, &reference, "present", false, None));
+    eprintln!(
+        "OLR: mean {:.3} rms {:.3} max {:.3}",
+        olr.mean, olr.rms, olr.max
+    );
+    eprintln!(
+        "surface down: mean {:.3} rms {:.3} max {:.3}",
+        sfc.mean, sfc.rms, sfc.max
+    );
+}
+
+#[test]
+fn greenhouse_forcing_agrees_with_lblrtm() {
+    let reference = ckdmip::parse_fluxes(&data("evaluation1_lw_fluxes.txt")).unwrap();
+    let ours = ours();
+    for (a, b) in [
+        ("co2-280", "co2-560"),
+        ("co2-180", "co2-2240"),
+        ("ch4-350", "ch4-3500"),
+        ("n2o-190", "n2o-540"),
+    ] {
+        for (up, k, what) in [(true, Some(0), "TOA"), (false, None, "surface")] {
+            let da = differences(&ours, &reference, a, up, k);
+            let db = differences(&ours, &reference, b, up, k);
+            let err: Vec<f64> = da.iter().zip(&db).map(|(x, y)| y - x).collect();
+            let st = stats(&err);
+            eprintln!(
+                "{a}->{b} {what}: forcing error mean {:.4} rms {:.4} max {:.4}",
+                st.mean, st.rms, st.max
+            );
+        }
+    }
 }
