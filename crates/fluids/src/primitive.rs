@@ -479,6 +479,9 @@ pub struct PrimitiveEquations {
     t: f64,
     /// Length of the current (or last) step, s.
     step_dt: f64,
+    /// Surface pressure at the start of the current step (grid-point
+    /// water), Pa.
+    step_ps0: Vec<f64>,
     forcing: Vec<Box<dyn ColumnForcing>>,
     /// Surface under each grid column, when coupled.
     surface: Option<Vec<SurfaceColumn>>,
@@ -644,6 +647,7 @@ impl PrimitiveEquations {
             },
             t: 0.0,
             step_dt: 0.0,
+            step_ps0: Vec::new(),
             forcing: Vec::new(),
             surface: None,
             exchange: vec![SurfaceExchange::default(); size],
@@ -1307,8 +1311,26 @@ impl PrimitiveEquations {
         let mut cloud: Vec<Vec<Vec<C64>>> = vec![Vec::with_capacity(nk); s.cloud.len()];
         // Grid-point water: only the column physics changes q within the
         // step.
+        // The transport carries Q = q δp* of the air at the start of the
+        // step, so a stage's change of q (made with that stage's p_s) is
+        // rescaled to the start-of-step air: the column water then changes
+        // by exactly the stage-weighted exchange (evaporation − rain).
         let gq: Vec<Vec<f64>> = match (grid_water, forced) {
-            (true, Some([.., fdq])) => fdq.clone(),
+            (true, Some([.., fdq])) => {
+                let ps: Vec<f64> = sht.synthesis(&s.lnps).iter().map(|x| x.exp()).collect();
+                let p0 = &self.step_ps0;
+                fdq.iter()
+                    .map(|lev| {
+                        lev.iter()
+                            .enumerate()
+                            .map(|(i, x)| match p0.get(i) {
+                                Some(p) => x * ps[i] / p,
+                                None => *x,
+                            })
+                            .collect()
+                    })
+                    .collect()
+            }
             _ => Vec::new(),
         };
         let winds = grid_water.then(|| {
@@ -1350,6 +1372,14 @@ impl PrimitiveEquations {
         let s0 = self.state.clone();
         let t0 = self.t;
         self.step_dt = h;
+        if self.transport.is_some() {
+            self.step_ps0 = self
+                .sht
+                .synthesis(&s0.lnps)
+                .iter()
+                .map(|x| x.exp())
+                .collect();
+        }
         #[allow(clippy::type_complexity)]
         let stages: Vec<Stage> = if self.semi.is_some() {
             self.imex_step(&s0, t0, h)
