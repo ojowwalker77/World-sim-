@@ -325,3 +325,13 @@ sunlight absorbed with depth in three bands, and wet-snow grain growth
 integration, steady conduction, refreezing and melt rates exact to 1e-6 K
 and 1e-9, and a full snow season on soil closing energy to 3e-11 W m⁻² and
 water exactly. Model card `docs/models/snow.md`.
+
+**Soil types** (`worldsim-coupling::soil`)
+
+A region's soil from its sand, clay and organic content: porosity, water
+retention and hydraulic conductivity (Cosby et al. 1984, Clapp & Hornberger
+1978, with peat mixed in by percolation theory), and thermal conductivity
+and heat capacity with water or ice in the pores (Johansen/Farouki, de
+Vries), all as in CLM5 with the engine's IAPWS water and ice. The dry
+conductivity is within 21 % of measurements on three soils. Model card
+`docs/models/soil-properties.md`.
