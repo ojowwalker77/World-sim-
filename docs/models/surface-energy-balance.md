@@ -131,16 +131,99 @@ Tolerances fixed before the comparison runs.
 | L_f at the triple point | 333.4 kJ/kg (`ice-ih.md`) | 0.1 kJ/kg | pass (333.44) |
 | Slab with rain, snow and evaporation, five days | salt, mass, heat budgets | salt exact; mass 1e-9 kg m⁻²; heat 1e-12 | pass |
 
+## Land over ground (soil water, ice and heat)
+`LandColumn::with_ground` puts the skin on a `Ground` column
+(`frozen-ground.md`: mixed-form Richards equation with freezing = drying,
+enthalpy heat equation) instead of the dry conduction column. The skin
+balance is unchanged; what changes is G and the water below the skin.
+
+Bare-soil surface humidity (Philip 1957, as written in the CLM5 Technical
+Note, eq. 5.73, `doc/source/tech_note/Fluxes/CLM50_Tech_Note_Fluxes.rst`
+in the CTSM repository): equilibrium of soil water at matric head ψ (m)
+with vapour,
+
+```
+q_s = β q_sat(T_s, p),   β = exp(g ψ₁ / (R_v T_s)),   R_v = R/M_W,
+```
+
+ψ₁ the head of the top cell (β = 1 for ψ₁ ≥ 0). In frozen soil ψ₁ is the
+liquid head, which is on the freezing curve, so β q_sat(liquid) is the
+vapour in equilibrium with the ice (the same Clapeyron equilibrium the
+ground uses). ∂β/∂T_s is neglected in ∂q_s/∂T_s.
+
+Water through the skin: rain − E reaches the soil surface as a supply
+(`TopBoundary::Supply`, the soil water solver limits infiltration by
+ponding at ψ = 0 and evaporation at `dry_head`, default −10⁵ m where
+β < 10⁻³). Water crosses the skin at T_s (meltwater under snow at the
+melting point). The evaporation the soil could not deliver is taken off
+the returned E, and its latent heat, already spent by the skin, goes to
+the air as sensible heat, so the energy handed to the atmosphere is the
+same. Infiltration excess is booked as runoff (for surface flow to
+route), base drainage as drainage.
+
+Coupling within the step: the water half of the ground step needs E,
+which needs T_s, which needs G after the water half. They are iterated to
+a fixed point (|ΔT_s| ≤ 10⁻¹⁰ K, at most 8 passes); any remaining gap
+between the skin's E and the one the water half used goes to sensible
+heat, as above. Under snow, the pack's runoff (less the evaporation it
+could not supply) and the interface temperature are iterated the same way
+(secant on the water, at most 40 passes, to 10⁻¹³ kg m⁻²; G is
+re-linearised about each iterate with a ±1 mK centred difference, since
+latent heat makes it nonlinear in frozen ground). The pack's percolation
+has thresholds, so that iteration can fail to settle; the remainder is
+held between pack and soil as liquid at the melting point (`held_melt()`,
+counted in `water()`) and given to the ground the next step. Found by
+the snow-season test below: with a plain fixed point 3 of its 7200 steps
+did not settle (water off by up to 2×10⁻⁷ kg m⁻², failing the budget
+gate); with the secant 1 step still did not, and the held water closes
+the budget.
+
+Budgets: `water()` (snow + held meltwater + ground water + runoff +
+drainage) changes by
+exactly Δt (rain + snow − E); the column's heat (ground `energy()` + snow
+enthalpy) changes by the heat the skin passed down (storage) plus the
+enthalpy water carried into and out of them (`water_enthalpy()`).
+
+Verification (tolerances fixed before the runs):
+
+| Test | Reference | Tolerance | Status |
+| --- | --- | --- | --- |
+| Snow season on loam ground (as the conduction-column season in `snow.md`, 150 days) | skin balance; water and heat budgets | skin 1e-6 W m⁻²; water 1e-9 of precipitation; heat 1e-3 J m⁻² | pass: 2e-10 W m⁻²; 4e-12 kg m⁻²; 4e-6 J m⁻² |
+| Same season: meltwater soaks in | gain in ground water + drainage from peak SWE to the end ≥ half the peak SWE | ≥ 0.5 | pass: 105 of 133 kg m⁻² |
+| Drying of bare sand under clear-sky days, no rain | β from the Kelvin equation; E falls as the top dries | E on day 10 < 0.5 × E on day 1; budgets as above | pass: 5.0 → 0.67 kg m⁻² d⁻¹; 3e-14 kg m⁻², 3e-6 J m⁻² |
+| Rain on frozen versus thawed loam, cold air | ground infiltration-excess | frozen runoff > thawed runoff and > half of the rain | pass: 119.6 vs 25.2 of 120 kg m⁻² |
+
+## Coupling to the global atmosphere
+`worldsim_coupling::atmosphere_surface::PlanetSurface` holds one tile
+(land column or sea-ice slab) per atmosphere grid column and runs the
+exchange with `worldsim_fluids::primitive::PrimitiveEquations`: skin
+states in (`set_surface`), the atmosphere's step-mean fluxes and
+derivatives out (`surface_exchange`), the surface step, and the
+corrections back (`add_surface_correction`, applied in the atmosphere's
+next step). Open-water roughness needs the kinematic viscosity of air,
+ν = μ/ρ: μ from Chapman–Enskog mixture-averaged transport (`gas-transport.md`)
+of dry air of the CIPM-2007 reference composition (A. Picard, R. S.
+Davis, M. Gläser, K. Fujii, *Metrologia* 45, 149 (2008), Table 1: N₂
+0.780848, O₂ 0.209390, Ar 0.009332, CO₂ 0.00040, renormalised; the
+remaining constituents are 2.9 × 10⁻⁵), ρ = p M_a/(RT) with M_a =
+28.96546 g/mol. Humidity's effect on ν is neglected.
+
+| Test | Reference | Tolerance | Status |
+| --- | --- | --- | --- |
+| Air viscosity 220–320 K | CoolProp 8.1.0 `Air` (Lemmon et al. 2004) | 3 % | pass (+0.65 to +1.06 %) |
+| T10 aquaplanet, 50 m slab with polar ice, boundary-layer fluxes, 2 h | water lost by the ocean = water gained by the atmosphere + the queued correction | 1e-6 of the exchange | pass (2.8e-10) |
+
 ## Known limitations
-- No sea ice, snow cover, frozen soil or soil hydrology (wetness is a fixed
-  input); the water thread's ice/water equilibrium will enable these.
-- Soil thermal properties are inputs: no pedotransfer model (e.g.
-  Johansen-type conductivity from texture and water content) yet.
+- The conduction column keeps a fixed wetness and has no hydrology; use
+  `with_ground` for soil water, ice and Kelvin surface humidity. No
+  vegetation (transpiration, interception, canopy), no dry-surface-layer
+  vapour resistance, no surface water storage beyond the runoff ledger.
 - No ocean cool skin or diurnal warm layer: the slab's surface is its bulk
   temperature. No ocean dynamics beyond a prescribed Q flux.
 - Rain and snow carry no sensible heat of their own; snowfall on the
   ocean melts with L_f at the triple point (IAPWS-95 liquid minus IAPWS-06
-  ice enthalpy, 333.44 kJ/kg), not at its own temperature. Land
-  ignores precipitation (no hydrology or snow pack yet).
+  ice enthalpy, 333.44 kJ/kg), not at its own temperature. Over ground,
+  rain enters at the skin temperature, not its own (its enthalpy is
+  booked in `water_enthalpy()`, not in the skin balance).
 - First order in time (backward Euler), the price of stability for a
   massless skin.

@@ -48,6 +48,26 @@ use worldsim_units::si::{
 };
 
 use crate::conduction::{ConductionLine, ConductionMaterial, StepBoundary};
+use crate::ground::{Ground, HeatTop, PendingStep};
+use crate::snow::{AirState, SnowPack, Substrate};
+use crate::soil_water::{BottomBoundary, TopBoundary, WaterStep};
+
+/// Matric head (m) at which bare soil stops delivering water to
+/// evaporation: there the Kelvin equation gives a surface humidity below
+/// 10⁻³ of saturation at 288 K, so evaporation has long stopped.
+pub const DRY_SOIL_HEAD: f64 = -1.0e5;
+
+fn standard_gravity() -> f64 {
+    use worldsim_units::si::acceleration::meter_per_second_squared;
+    worldsim_constants::typed::standard_gravity().get::<meter_per_second_squared>()
+}
+
+/// dG/dT of the heat a body takes through its top, by a centred
+/// difference over ±1 mK (exact for a conduction body, which is linear).
+fn slope(g: &dyn Fn(f64) -> Result<f64, SurfaceError>, t: f64) -> Result<f64, SurfaceError> {
+    const DT: f64 = 1e-3;
+    Ok((g(t + DT)? - g(t - DT)?) / (2.0 * DT))
+}
 
 /// What the atmosphere gives one surface column for one step. Fluxes are
 /// positive upward (from the surface into the air), radiation positive
@@ -74,6 +94,11 @@ pub struct SurfaceForcing {
     pub rain: f64,
     /// Snow reaching the surface, kg m⁻² s⁻¹.
     pub snow: f64,
+    /// Air temperature at the lowest atmosphere level, K (sets the
+    /// density of new snow).
+    pub air_temperature: f64,
+    /// Wind speed at the lowest atmosphere level, m/s.
+    pub wind_speed: f64,
 }
 
 /// What a surface column shows the atmosphere before its step.
@@ -124,6 +149,8 @@ pub enum SurfaceError {
     NoConvergence,
     /// The state left the range of a thermodynamic model.
     Thermo(ThermoError),
+    /// The ground (soil water and heat) failed.
+    Ground(String),
     /// The slab ocean cooled to its freezing point; sea ice is not modelled.
     Freezing {
         /// Freezing in-situ temperature, K.
@@ -138,6 +165,7 @@ impl std::fmt::Display for SurfaceError {
         match self {
             SurfaceError::NoConvergence => write!(f, "surface energy balance did not converge"),
             SurfaceError::Thermo(e) => write!(f, "surface thermodynamics: {e}"),
+            SurfaceError::Ground(e) => write!(f, "ground: {e}"),
             SurfaceError::Freezing {
                 freezing,
                 temperature,
@@ -150,6 +178,15 @@ impl std::fmt::Display for SurfaceError {
 }
 
 impl std::error::Error for SurfaceError {}
+
+impl From<crate::ground::GroundError> for SurfaceError {
+    fn from(e: crate::ground::GroundError) -> Self {
+        match e {
+            crate::ground::GroundError::Thermo(e) => e,
+            other => SurfaceError::Ground(other.to_string()),
+        }
+    }
+}
 
 impl From<ThermoError> for SurfaceError {
     fn from(e: ThermoError) -> Self {
@@ -269,24 +306,74 @@ pub struct SoilLayer {
     pub cells: usize,
 }
 
+/// What lies under a land skin.
+#[derive(Debug, Clone, PartialEq)]
+enum Body {
+    /// A dry heat-conduction column: cell-centre depths and temperatures.
+    Conduction {
+        line: ConductionLine,
+        depth: Vec<f64>,
+        t: Vec<f64>,
+    },
+    /// Soil holding water, ice and heat ([`Ground`]).
+    Ground(Box<Ground>),
+}
+
+/// Water and heat that one step of the body below the skin exchanged.
+struct BodyStep {
+    /// Heat into the body through its top and its base, J m⁻².
+    heat: f64,
+    /// Water handled by a [`Ground`] body.
+    water: Option<WaterStep>,
+    /// Enthalpy water brought into a [`Ground`] body, less what it took
+    /// out, J m⁻².
+    advected: f64,
+}
+
 /// A land surface: a massless skin on a column of soil, insulated (or at
-/// a fixed heat flux) at the bottom.
+/// a fixed heat flux) at the bottom. The soil is either a dry conduction
+/// column ([`LandColumn::new`]) or ground holding water and ice
+/// ([`LandColumn::with_ground`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct LandColumn {
-    line: ConductionLine,
-    /// Cell-centre depths, m.
-    depth: Vec<f64>,
-    t: Vec<f64>,
+    body: Body,
     t_skin: f64,
     /// Broadband albedo.
     pub albedo: f64,
     /// Long-wave emissivity.
     pub emissivity: f64,
     /// Ratio of the surface humidity's departure from 0 to saturation:
-    /// q_s = β q_sat(T_s); 1 for a wet surface, 0 for a dry one.
+    /// q_s = β q_sat(T_s); 1 for a wet surface, 0 for a dry one. Used by
+    /// the conduction body; ground computes β from its surface water.
     pub wetness: f64,
     /// Heat flux into the column through its bottom, W m⁻² (geothermal).
     pub bottom_flux: f64,
+    /// Snow lying on the soil.
+    pub snow: SnowPack,
+    /// Lower boundary for the ground's water.
+    pub water_bottom: BottomBoundary,
+    /// Matric head (m) at which the soil surface stops delivering water
+    /// to evaporation.
+    pub dry_head: f64,
+    /// Water handed to a conduction body (rain on bare soil and snowpack
+    /// runoff, less evaporation from bare soil), kg m⁻²: a running total.
+    ground_water: f64,
+    /// Infiltration-excess runoff left at the surface, kg m⁻² (running
+    /// total, for surface flow to route).
+    runoff: f64,
+    /// Water drained through the base of the ground, kg m⁻² (running
+    /// total).
+    drainage: f64,
+    /// Enthalpy brought into snow and ground by water crossing the
+    /// surface and the base, less what water took out, J m⁻² (running
+    /// total; TEOS-10 / IAPWS-06 reference states).
+    water_enthalpy: f64,
+    /// Meltwater the pack released that the ground has not yet taken,
+    /// kg m⁻², liquid at the melting point: the residual of the pack–soil
+    /// water iteration when it does not settle within a step (normally
+    /// zero or round-off; negative when the ground was given more than
+    /// was released), handed to the ground the next step.
+    held_melt: f64,
 }
 
 impl LandColumn {
@@ -300,7 +387,6 @@ impl LandColumn {
         wetness: f64,
     ) -> Self {
         assert!(!layers.is_empty());
-        assert!((0.0..=1.0).contains(&albedo) && (0.0..=1.0).contains(&emissivity));
         assert!((0.0..=1.0).contains(&wetness));
         let mut line: Option<ConductionLine> = None;
         let mut depth = Vec::new();
@@ -316,26 +402,109 @@ impl LandColumn {
             });
         }
         let t = depth.iter().map(|&z| t0(z)).collect();
+        Self::with_body(
+            Body::Conduction {
+                line: line.unwrap(),
+                depth,
+                t,
+            },
+            t0(0.0),
+            albedo,
+            emissivity,
+            wetness,
+        )
+    }
+
+    /// Land over `ground` (soil water, ice and heat), its skin starting at
+    /// the top cell's temperature. Water drains freely at the base.
+    pub fn with_ground(ground: Ground, albedo: f64, emissivity: f64) -> Self {
+        let t0 = ground.temperatures()[0];
+        Self::with_body(Body::Ground(Box::new(ground)), t0, albedo, emissivity, 1.0)
+    }
+
+    fn with_body(body: Body, t_skin: f64, albedo: f64, emissivity: f64, wetness: f64) -> Self {
+        assert!((0.0..=1.0).contains(&albedo) && (0.0..=1.0).contains(&emissivity));
         Self {
-            line: line.unwrap(),
-            depth,
-            t,
-            t_skin: t0(0.0),
+            body,
+            t_skin,
             albedo,
             emissivity,
             wetness,
             bottom_flux: 0.0,
+            snow: SnowPack::new(),
+            water_bottom: BottomBoundary::FreeDrainage,
+            dry_head: DRY_SOIL_HEAD,
+            ground_water: 0.0,
+            runoff: 0.0,
+            drainage: 0.0,
+            water_enthalpy: 0.0,
+            held_melt: 0.0,
         }
+    }
+
+    /// The ground under the skin, if the column has one.
+    pub fn ground(&self) -> Option<&Ground> {
+        match &self.body {
+            Body::Ground(g) => Some(g),
+            Body::Conduction { .. } => None,
+        }
+    }
+
+    /// Water held by the column and handed on by it, kg m⁻²: snow,
+    /// ground, and the running totals of runoff and drainage, so that its
+    /// change is exactly what crossed the surface with the atmosphere.
+    pub fn water(&self) -> f64 {
+        self.snow.mass() + self.held_melt + self.ground_water() + self.runoff + self.drainage
+    }
+
+    /// Meltwater held between pack and soil for the next step, kg m⁻²
+    /// (liquid at the melting point; outside [`LandColumn::heat_content`]
+    /// and the snow's enthalpy).
+    pub fn held_melt(&self) -> f64 {
+        self.held_melt
+    }
+
+    /// Water in the ground, kg m⁻² (for a conduction body, the running
+    /// total handed to it).
+    pub fn ground_water(&self) -> f64 {
+        match &self.body {
+            Body::Conduction { .. } => self.ground_water,
+            Body::Ground(g) => g.water_mass().expect("water density is defined"),
+        }
+    }
+
+    /// Infiltration-excess runoff so far, kg m⁻².
+    pub fn runoff(&self) -> f64 {
+        self.runoff
+    }
+
+    /// Drainage through the base so far, kg m⁻².
+    pub fn drainage(&self) -> f64 {
+        self.drainage
+    }
+
+    /// Enthalpy carried into the snow and the ground by water so far,
+    /// J m⁻²: with the heat the skin passed down
+    /// ([`SurfaceExchange::storage`]), it closes the column's heat budget.
+    /// A conduction body takes none (its water is only a ledger).
+    pub fn water_enthalpy(&self) -> f64 {
+        self.water_enthalpy
     }
 
     /// Cell-centre depths, m.
     pub fn depths(&self) -> &[f64] {
-        &self.depth
+        match &self.body {
+            Body::Conduction { depth, .. } => depth,
+            Body::Ground(g) => g.depths(),
+        }
     }
 
     /// Cell temperatures, K.
     pub fn temperatures(&self) -> &[f64] {
-        &self.t
+        match &self.body {
+            Body::Conduction { t, .. } => t,
+            Body::Ground(g) => g.temperatures(),
+        }
     }
 
     /// Skin temperature, K.
@@ -343,89 +512,322 @@ impl LandColumn {
         self.t_skin
     }
 
-    /// Heat content of the soil Σ Cᵢ Tᵢ, J m⁻² (the skin holds none).
+    /// Heat content of the soil, J m⁻²: Σ Cᵢ Tᵢ for a conduction body,
+    /// the cell energies of ground ([`Ground::energy`]). The skin holds
+    /// none.
     pub fn heat_content(&self) -> f64 {
-        self.line.heat_content(&self.t)
+        match &self.body {
+            Body::Conduction { line, t, .. } => line.heat_content(t),
+            Body::Ground(g) => g.energy(),
+        }
+    }
+
+    /// Ratio β of the bare surface's humidity to saturation: `wetness`
+    /// for a conduction body; for ground, the Kelvin equation
+    /// β = exp(g ψ/(R_v T_s)) for the water of the top cell at head ψ
+    /// (ψ ≥ 0 gives 1).
+    fn surface_beta(&self, t: f64) -> f64 {
+        match &self.body {
+            Body::Conduction { .. } => self.wetness,
+            Body::Ground(g) => {
+                let psi = g.water().heads()[0].min(0.0);
+                let rv = exact::molar_gas_constant() / WATER_MOLAR_MASS;
+                (standard_gravity() * psi / (rv * t)).exp()
+            }
+        }
     }
 
     /// What the atmosphere needs before its step, under air at `p` Pa.
     pub fn view(&self, p: f64) -> SurfaceView {
+        if let Some(albedo) = self.snow.albedo() {
+            let (q, dq) = self.snow.surface_humidity(p);
+            return SurfaceView {
+                t_skin: self.snow.t_skin(),
+                q_surface: q,
+                dqs_dts: dq,
+                albedo,
+                emissivity: self.snow.emissivity,
+            };
+        }
         let (q, dq) = saturation_humidity(self.t_skin, p);
+        let beta = self.surface_beta(self.t_skin);
         SurfaceView {
             t_skin: self.t_skin,
-            q_surface: self.wetness * q,
-            dqs_dts: self.wetness * dq,
+            q_surface: beta * q,
+            dqs_dts: beta * dq,
             albedo: self.albedo,
             emissivity: self.emissivity,
         }
     }
 
+    /// Heat (W m⁻²) the body takes through its top over `dt` with the top
+    /// held at `t`, for a ground body with its water half `pending` done.
+    fn heat_into(
+        &self,
+        dt: f64,
+        t: f64,
+        pending: Option<&PendingStep>,
+    ) -> Result<f64, SurfaceError> {
+        match (&self.body, pending) {
+            (Body::Conduction { line, t: cells, .. }, _) => {
+                let (_, top, _) = line.step(
+                    cells,
+                    dt,
+                    1.0,
+                    StepBoundary::Temperature { start: t, end: t },
+                    StepBoundary::Flux(self.bottom_flux),
+                );
+                Ok(top.heat / dt)
+            }
+            (Body::Ground(g), Some(p)) => {
+                Ok(g.heat_into(p, HeatTop::Temperature(t), self.bottom_flux)?)
+            }
+            (Body::Ground(_), None) => unreachable!("ground needs its water half"),
+        }
+    }
+
+    /// Steps the body with its top held at `t`.
+    fn advance_body(
+        &mut self,
+        dt: f64,
+        t: f64,
+        pending: Option<PendingStep>,
+    ) -> Result<BodyStep, SurfaceError> {
+        let bottom_flux = self.bottom_flux;
+        match (&mut self.body, pending) {
+            (Body::Conduction { line, t: cells, .. }, _) => {
+                let (new, top, bot) = line.step(
+                    cells,
+                    dt,
+                    1.0,
+                    StepBoundary::Temperature { start: t, end: t },
+                    StepBoundary::Flux(bottom_flux),
+                );
+                *cells = new;
+                Ok(BodyStep {
+                    heat: top.heat + bot.heat,
+                    water: None,
+                    advected: 0.0,
+                })
+            }
+            (Body::Ground(g), Some(p)) => {
+                let out = g.finish(p, HeatTop::Temperature(t), bottom_flux)?;
+                Ok(BodyStep {
+                    heat: out.heat_in_top + out.heat_in_bottom,
+                    water: Some(out.water),
+                    advected: out.advected,
+                })
+            }
+            (Body::Ground(_), None) => unreachable!("ground needs its water half"),
+        }
+    }
+
+    /// Water half of a ground step: `supply` kg m⁻² s⁻¹ reaching the soil
+    /// surface (negative for evaporation from it), crossing at `t_water`.
+    fn begin_ground(
+        &self,
+        dt: f64,
+        supply: f64,
+        t_water: f64,
+    ) -> Result<Option<PendingStep>, SurfaceError> {
+        match &self.body {
+            Body::Conduction { .. } => Ok(None),
+            Body::Ground(g) => {
+                let rho = Ground::water_density()?;
+                Ok(Some(g.begin(
+                    dt,
+                    TopBoundary::Supply {
+                        rate: supply / rho,
+                        dry_head: self.dry_head,
+                    },
+                    t_water,
+                    self.water_bottom,
+                    &[],
+                )?))
+            }
+        }
+    }
+
+    /// Books the water a ground step handled (kg m⁻²) and returns the
+    /// evaporation it could not supply, kg m⁻².
+    fn book_water(&mut self, w: Option<WaterStep>) -> Result<f64, SurfaceError> {
+        let Some(w) = w else { return Ok(0.0) };
+        let rho = Ground::water_density()?;
+        self.runoff += rho * w.runoff;
+        self.drainage += rho * w.drainage;
+        Ok(rho * w.unmet_demand)
+    }
+
     /// Advances skin and soil by `dt` s, backward Euler: the skin balance
     /// and the soil are solved together at the end of the step.
     pub fn step(&mut self, dt: f64, f: &SurfaceForcing) -> Result<SurfaceExchange, SurfaceError> {
+        if !self.snow.is_empty() || f.snow > 0.0 {
+            return self.step_snow(dt, f);
+        }
         let sigma = exact::stefan_boltzmann();
         let ts0 = self.t_skin;
         let view = self.view(f.pressure);
         let lat = latent_heat(ts0);
         let de_dts = f.devaporation_dqs * view.dqs_dts;
-        let bottom = StepBoundary::Flux(self.bottom_flux);
-        // The heat entering the soil is affine in the skin temperature
-        // (the soil step is linear): G(T) = g0 + g1 T, from two solves.
-        let into_soil = |ts: f64| {
-            let (_, top, _) = self.line.step(
-                &self.t,
-                dt,
-                1.0,
-                StepBoundary::Temperature { start: ts, end: ts },
-                bottom,
-            );
-            top.heat / dt
-        };
-        let g1 = into_soil(ts0 + 1.0) - into_soil(ts0);
         let sw = (1.0 - self.albedo) * f.shortwave_down;
         let eps = self.emissivity;
-        // Newton on the skin balance with G linearised about the current
-        // iterate; re-linearising removes the round-off of the affine fit.
+        // For ground, the water half needs the evaporation, which depends
+        // on the skin temperature: iterate the two to a fixed point.
         let mut ts = ts0;
-        for _ in 0..4 {
-            let (ta, ga) = (ts, into_soil(ts));
-            let balance = |ts: f64| {
-                let dts = ts - ts0;
-                let r = sw + eps * (f.longwave_down - sigma * ts.powi(4))
-                    - (f.sensible + f.dsensible_dts * dts)
-                    - lat * (f.evaporation + de_dts * dts)
-                    - (ga + g1 * (ts - ta));
-                let dr = -4.0 * eps * sigma * ts.powi(3) - f.dsensible_dts - lat * de_dts - g1;
-                (r, dr)
-            };
-            ts = solve_decreasing(balance, ts, 0.0)?;
-            if ts == ta {
+        let mut pending = None;
+        let mut e_water = f.evaporation;
+        for _ in 0..8 {
+            let e_guess = f.evaporation + de_dts * (ts - ts0);
+            let p = self.begin_ground(dt, f.rain - e_guess + self.held_melt / dt, ts)?;
+            let into_soil = |t: f64| self.heat_into(dt, t, p.as_ref());
+            // Newton on the skin balance with G linearised about the
+            // current iterate (G is nonlinear in frozen ground, where
+            // latent heat makes the soil's capacity depend on T).
+            let start = ts;
+            for _ in 0..12 {
+                let (ta, ga) = (ts, into_soil(ts)?);
+                let g1 = slope(&into_soil, ta)?;
+                let balance = |ts: f64| {
+                    let dts = ts - ts0;
+                    let r = sw + eps * (f.longwave_down - sigma * ts.powi(4))
+                        - (f.sensible + f.dsensible_dts * dts)
+                        - lat * (f.evaporation + de_dts * dts)
+                        - (ga + g1 * (ts - ta));
+                    let dr = -4.0 * eps * sigma * ts.powi(3) - f.dsensible_dts - lat * de_dts - g1;
+                    (r, dr)
+                };
+                ts = solve_decreasing(balance, ts, 0.0)?;
+                if ts == ta {
+                    break;
+                }
+            }
+            pending = p;
+            e_water = e_guess;
+            if pending.is_none() || (ts - start).abs() <= 1e-10 {
                 break;
             }
         }
-        let (new, top, bot) = self.line.step(
-            &self.t,
-            dt,
-            1.0,
-            StepBoundary::Temperature { start: ts, end: ts },
-            bottom,
-        );
-        let storage = (top.heat + bot.heat) / dt;
-        self.t = new;
+        let pending_used = pending.is_some();
+        if pending_used {
+            self.held_melt = 0.0;
+        }
+        let out = self.advance_body(dt, ts, pending)?;
+        let storage = out.heat / dt;
+        self.water_enthalpy += out.advected;
+        let unmet = self.book_water(out.water)?;
         self.t_skin = ts;
         let dts = ts - ts0;
         let h = f.sensible + f.dsensible_dts * dts;
-        let e = f.evaporation + de_dts * dts;
+        let e_skin = f.evaporation + de_dts * dts;
+        // The water half used the evaporation of the last fixed-point
+        // iterate; the conduction body has no water half and uses the
+        // skin's own.
+        let e = if pending_used { e_water } else { e_skin };
+        if matches!(self.body, Body::Conduction { .. }) {
+            self.ground_water += dt * (f.rain - e);
+        }
+        // Evaporation the soil could not deliver never reached the air;
+        // its latent heat, already taken from the skin, goes to the air
+        // as sensible heat so the energy handed over is unchanged. The
+        // same holds for the (round-off sized) gap between the skin's
+        // evaporation and the water half's.
+        let unmet_rate = unmet / dt;
+        let to_sensible = lat * (e_skin - e + unmet_rate);
         Ok(SurfaceExchange {
             t_skin: ts,
-            sensible: h,
-            evaporation: e,
-            latent: lat * e,
+            sensible: h + to_sensible,
+            evaporation: e - unmet_rate,
+            latent: lat * (e - unmet_rate),
             longwave_up: eps * sigma * ts.powi(4) + (1.0 - eps) * f.longwave_down,
             shortwave_absorbed: sw,
             snowmelt: 0.0,
             storage,
-            correction: [h - f.sensible, e - f.evaporation],
+            correction: [h + to_sensible - f.sensible, e - unmet_rate - f.evaporation],
+        })
+    }
+
+    /// A step with snow on the ground (or falling): the snowpack, its skin
+    /// and the soil are solved together. The heat the soil takes is
+    /// linearised in its top temperature, G(T) ≈ g₀ + g₁T; the pack is
+    /// solved with that closure, re-linearised about the interface
+    /// temperature until it settles, then the soil is stepped with it.
+    /// Meltwater reaching ground enters it at the melting point.
+    fn step_snow(&mut self, dt: f64, f: &SurfaceForcing) -> Result<SurfaceExchange, SurfaceError> {
+        let t_melt = freezing_temperature_si(0.0, STANDARD_PRESSURE)?;
+        if self.snow.is_empty() {
+            self.snow.set_t_skin(self.t_skin.min(t_melt));
+        }
+        let air = AirState {
+            temperature: f.air_temperature,
+            wind_speed: f.wind_speed,
+        };
+        let mut guess = self.temperatures()[0];
+        let held = self.held_melt / dt;
+        let mut water_in = 0.0;
+        let mut result = None;
+        // (water_in, residual) of the previous pass, for a secant update:
+        // the meltwater the pack releases depends on the soil's heat
+        // uptake, which depends on the water it is given, and a plain
+        // fixed point on the water can cycle.
+        let mut prev: Option<(f64, f64)> = None;
+        for _ in 0..40 {
+            let p = self.begin_ground(dt, water_in + held, t_melt)?;
+            let into_soil = |t: f64| self.heat_into(dt, t, p.as_ref());
+            let ga = into_soil(guess)?;
+            let g1 = slope(&into_soil, guess)?;
+            let g0 = ga - g1 * guess;
+            let mut trial = self.snow.clone();
+            let out = trial.step(dt, f, air, Substrate::Affine { g0, g1 })?;
+            let released = (out.runoff - out.unmet_evaporation) / dt;
+            let miss = released - water_in;
+            let done = (out.interface_temperature - guess).abs() < 1e-9
+                && (p.is_none() || (miss * dt).abs() <= 1e-13);
+            guess = out.interface_temperature;
+            result = Some((trial, out, p, water_in));
+            if done {
+                break;
+            }
+            let next = match prev {
+                Some((w0, m0)) if m0 != miss => water_in - miss * (water_in - w0) / (miss - m0),
+                _ => released,
+            };
+            prev = Some((water_in, miss));
+            water_in = next;
+        }
+        let (pack, out, p, used) = result.expect("at least one iteration");
+        if p.is_some() {
+            self.held_melt = out.runoff - out.unmet_evaporation - used * dt;
+        }
+        let e_snow0 = self.snow.enthalpy();
+        self.snow = pack;
+        let t_i = out.interface_temperature;
+        let body = self.advance_body(dt, t_i, p)?;
+        if matches!(self.body, Body::Ground(_)) {
+            self.water_enthalpy += out.carried + body.advected;
+        }
+        let unmet = self.book_water(body.water)?;
+        self.t_skin = out.t_skin;
+        if matches!(self.body, Body::Conduction { .. }) {
+            self.ground_water += out.runoff - out.unmet_evaporation;
+        }
+        let unmet_rate = unmet / dt;
+        let lat = latent_heat(out.t_skin);
+        // Heat taken up below the skin (snow and soil), less what came or
+        // went with mass.
+        let storage = (self.snow.enthalpy() - e_snow0 - out.carried + body.heat) / dt;
+        Ok(SurfaceExchange {
+            t_skin: out.t_skin,
+            sensible: out.sensible + lat * unmet_rate,
+            evaporation: out.evaporation - unmet_rate,
+            latent: out.latent - lat * unmet_rate,
+            longwave_up: out.longwave_up,
+            shortwave_absorbed: out.shortwave_absorbed,
+            snowmelt: 0.0,
+            storage,
+            correction: [
+                out.sensible + lat * unmet_rate - f.sensible,
+                out.evaporation - unmet_rate - f.evaporation,
+            ],
         })
     }
 }

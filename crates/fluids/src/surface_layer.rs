@@ -254,39 +254,82 @@ impl Default for SurfaceLayer {
     }
 }
 
-impl ColumnForcing for SurfaceLayer {
-    fn tendencies(&self, col: &ColumnState, out: &mut ColumnTendency) {
-        let Some(b) = self.transfer(col) else {
-            return;
-        };
-        let s = col.surface.expect("checked in transfer");
+/// Surface fluxes of one column (upward positive; SI units).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SurfaceFluxes {
+    /// Stress on the atmosphere τ_x, τ_y, N m⁻².
+    pub stress: [f64; 2],
+    /// Sensible heat flux H, W m⁻².
+    pub sensible_heat: f64,
+    /// Evaporation E, kg m⁻² s⁻¹ (zero for dry air).
+    pub evaporation: f64,
+    /// ∂H/∂T_s, W m⁻² K⁻¹.
+    pub dsensible_dtskin: f64,
+    /// ∂E/∂q_s, kg m⁻² s⁻¹.
+    pub devaporation_dqsurface: f64,
+    /// Air density at the lowest level, kg m⁻³.
+    pub density: f64,
+    /// The bulk solution.
+    pub bulk: BulkTransfer,
+}
+
+impl SurfaceLayer {
+    /// Bulk surface fluxes of a column with a coupled surface.
+    pub fn fluxes(&self, col: &ColumnState) -> Option<SurfaceFluxes> {
+        let b = self.transfer(col)?;
+        let s = col.surface?;
         let k = col.sigma.len() - 1;
         let (t, q, cp) = (col.t[k], col.q[k], col.cp[k]);
         let p = col.sigma[k] * col.ps;
         let rho = p / (col.r_dry * t * (1.0 + col.virtual_factor * q));
+        let theta_a = t + col.gravity * col.height[k] / cp;
+        let moist = col.virtual_factor != 0.0;
+        let dhdt = rho * cp * b.ch * b.speed;
+        let dedq = if moist { rho * b.cq * b.speed } else { 0.0 };
+        Some(SurfaceFluxes {
+            stress: [
+                rho * b.cm * b.speed * col.u[k],
+                rho * b.cm * b.speed * col.v[k],
+            ],
+            sensible_heat: dhdt * (s.t_skin - theta_a),
+            evaporation: dedq * (s.q_surface - q),
+            dsensible_dtskin: dhdt,
+            devaporation_dqsurface: dedq,
+            density: rho,
+            bulk: b,
+        })
+    }
+}
+
+impl SurfaceFluxes {
+    /// Adds these fluxes to a surface exchange record; `vapour_energy` is
+    /// the energy the evaporated vapour adds to the atmosphere, W m⁻².
+    pub fn record(&self, ex: &mut crate::primitive::SurfaceExchange, vapour_energy: f64) {
+        ex.sensible_heat += self.sensible_heat;
+        ex.evaporation += self.evaporation;
+        ex.stress_x += self.stress[0];
+        ex.stress_y += self.stress[1];
+        ex.dsensible_dtskin += self.dsensible_dtskin;
+        ex.devaporation_dqsurface += self.devaporation_dqsurface;
+        ex.energy_into_atmosphere += self.sensible_heat + vapour_energy;
+    }
+}
+
+impl ColumnForcing for SurfaceLayer {
+    fn tendencies(&self, col: &ColumnState, out: &mut ColumnTendency) {
+        let Some(f) = self.fluxes(col) else {
+            return;
+        };
+        let k = col.sigma.len() - 1;
+        let (t, cp) = (col.t[k], col.cp[k]);
         let dp = (col.sigma_half[k + 1] - col.sigma_half[k]) * col.ps;
         let g = col.gravity;
-        let theta_a = t + g * col.height[k] / cp;
-        let moist = col.virtual_factor != 0.0;
-        let tau_x = rho * b.cm * b.speed * col.u[k];
-        let tau_y = rho * b.cm * b.speed * col.v[k];
-        let dhdt = rho * cp * b.ch * b.speed;
-        let h = dhdt * (s.t_skin - theta_a);
-        let dedq = if moist { rho * b.cq * b.speed } else { 0.0 };
-        let e = dedq * (s.q_surface - q);
-        let du = -g * tau_x / dp;
-        let dv = -g * tau_y / dp;
+        let du = -g * f.stress[0] / dp;
+        let dv = -g * f.stress[1] / dp;
         out.du[k] += du;
         out.dv[k] += dv;
-        out.dt[k] += g * h / (cp * dp) - (col.u[k] * du + col.v[k] * dv) / cp;
-        out.dq[k] += g * e / dp;
-        let ex = &mut *out.surface;
-        ex.sensible_heat += h;
-        ex.evaporation += e;
-        ex.stress_x += tau_x;
-        ex.stress_y += tau_y;
-        ex.dsensible_dtskin += dhdt;
-        ex.devaporation_dqsurface += dedq;
-        ex.energy_into_atmosphere += h + col.cp_vapour_excess * t * e;
+        out.dt[k] += g * f.sensible_heat / (cp * dp) - (col.u[k] * du + col.v[k] * dv) / cp;
+        out.dq[k] += g * f.evaporation / dp;
+        f.record(out.surface, col.cp_vapour_excess * t * f.evaporation);
     }
 }

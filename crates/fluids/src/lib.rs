@@ -7,7 +7,12 @@
 //!
 //! Model card: `docs/models/compressible-flow.md`.
 
+pub mod boundary_layer;
 pub mod boussinesq;
+pub mod cloud_cover;
+pub mod clouds;
+pub mod convection;
+pub mod earth;
 pub mod eos;
 pub mod flux;
 pub mod grid;
@@ -15,9 +20,11 @@ pub mod poisson;
 pub mod primitive;
 pub mod radiative_heating;
 pub mod riemann;
+pub mod shallow_water;
 pub mod solver;
 pub mod sphere;
 pub mod surface_layer;
+pub mod tracer_transport;
 pub mod transport;
 
 pub use boussinesq::{

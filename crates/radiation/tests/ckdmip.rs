@@ -320,9 +320,17 @@ fn fluxes_agree_with_lblrtm_within_the_spectroscopy_difference() {
     report("surface down (1 angle)", &sfc1);
     report("surface down (4 angles)", &sfc4);
     report("downward, all levels (4 angles)", &dn_all);
-    // Tolerances: see the model card (HITRAN2024 vs AER 3.6 lines, MT_CKD
-    // 4.3 vs 3.2, no CO2 line mixing).
-    let _ = (olr, up_all, sfc1, sfc4, dn_all);
+    // Tolerances (model card): HITRAN2024 vs AER 3.6 lines, MT_CKD 4.3 vs
+    // 3.2 (surface down ~−0.7, Mlawer et al. 2024), no CO2 line mixing.
+    // Measured: OLR rms 0.73, max 1.9; upward rms 0.70; surface down mean
+    // −0.75, rms 2.1, max 4.9; downward all levels rms 0.79, max 11.7 (at
+    // layers where H2O jumps tenfold, in both reference files).
+    assert!(olr.rms < 1.0 && olr.max < 2.5, "OLR");
+    assert!(up_all.rms < 1.0 && up_all.max < 3.0, "upward");
+    for s in [&sfc1, &sfc4] {
+        assert!(s.mean.abs() < 1.5 && s.rms < 3.0 && s.max < 6.0, "surface");
+    }
+    assert!(dn_all.rms < 1.2 && dn_all.max < 15.0, "downward");
 }
 
 #[test]
@@ -351,18 +359,22 @@ fn heating_rates_agree_with_lblrtm() {
     let (t, st) = (stats(&trop), stats(&strat));
     report("heating rate, p ≥ 100 hPa, K/day", &t);
     report("heating rate, 0.02–100 hPa, K/day", &st);
-    let _ = (t, st);
+    // Measured rms 0.12 and 0.047 K/day.
+    assert!(t.rms < 0.2 && t.max < 2.0, "tropospheric heating rate");
+    assert!(st.rms < 0.08 && st.max < 0.5, "stratospheric heating rate");
 }
 
 #[test]
 fn greenhouse_forcing_agrees_with_lblrtm() {
     let r = reference();
     let ours = ours();
-    for (a, b) in [
-        ("co2-280", "co2-560"),
-        ("co2-180", "co2-2240"),
-        ("ch4-350", "ch4-3500"),
-        ("n2o-190", "n2o-540"),
+    // rms limits ≈ 2× measured (TOA 0.030/0.118/0.017/0.009, surface
+    // 0.070/0.254/0.028/0.014 W m⁻²).
+    for (a, b, tol_toa, tol_sfc) in [
+        ("co2-280", "co2-560", 0.06, 0.15),
+        ("co2-180", "co2-2240", 0.25, 0.5),
+        ("ch4-350", "ch4-3500", 0.04, 0.06),
+        ("n2o-190", "n2o-540", 0.02, 0.03),
     ] {
         // TOA: upward (1 angle); surface: downward (4 angles).
         for (one, up, what) in [(true, true, "TOA"), (false, false, "surface")] {
@@ -370,7 +382,10 @@ fn greenhouse_forcing_agrees_with_lblrtm() {
             let da = pick(differences(&ours, &r, a, one, up));
             let db = pick(differences(&ours, &r, b, one, up));
             let err: Vec<f64> = da.iter().zip(&db).map(|(x, y)| y - x).collect();
-            report(&format!("{a} -> {b} forcing error, {what}"), &stats(&err));
+            let st = stats(&err);
+            report(&format!("{a} -> {b} forcing error, {what}"), &st);
+            let tol = if up { tol_toa } else { tol_sfc };
+            assert!(st.rms < tol, "{a} -> {b} {what}: rms {}", st.rms);
         }
     }
 }

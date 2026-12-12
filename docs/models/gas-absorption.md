@@ -224,6 +224,10 @@ apart from the profile area beyond the cut-off.
 | HSRS integral 202–2730 nm | 1324.94 W m⁻², TSIS-1 SIM/CSIM (Coddington et al. 2021 §4.1) | 0.2 % | pass (+0.06 %) |
 | HSRS total, 115 nm–200 µm | TSI 1360.8 ± 0.5 W m⁻² (TIM, Kopp & Lean 2011) | 0.3 % | pass (1361.49, +0.05 %) |
 | Band integrals partition the total; E_ν = E_λ λ² | exact | 10⁻¹³, 10⁻⁶ | pass |
+| Layer optical depths, column 0, layers 3/20/35/53, 11 windows of 10 cm⁻¹ (500–3000 cm⁻¹), same HITRAN2024 lines and MT_CKD 4.3 | LBLRTM v12.17 built from source (`tools/radiation/gen_lblrtm_layer_reference.py`) | mean τ 2·10⁻³ rel, mean transmittance 3·10⁻⁴ | pass (1.1·10⁻³, 1.9·10⁻⁴) |
+| Longwave fluxes, 50 CKDMIP Evaluation-1 columns, present day (CFC effect removed) | CKDMIP LBLRTM fluxes: 1-angle (1.66) for upward, 4-angle and 1-angle for downward | OLR rms 1.0, max 2.5; upward rms 1.0, max 3; surface down \|mean\| 1.5, rms 3, max 6; downward all levels rms 1.2, max 15 W m⁻² | pass (OLR −0.43 mean, 0.73 rms, 1.9 max; upward 0.70 rms; surface down −0.75 mean, 2.1 rms, 4.9 max; downward 0.79 rms, 11.7 max) |
+| Heating rates, same columns | as above | rms 0.2 K/day (≥ 100 hPa), 0.08 K/day (0.02–100 hPa) | pass (0.12, 0.047) |
+| Forcing, CO₂ 280→560 and 180→2240 ppm, CH₄ 350→3500 ppb, N₂O 190→540 ppb, TOA and surface | as above | rms ≈ 2× measured | pass (TOA 0.030/0.118/0.017/0.009, surface 0.070/0.254/0.028/0.014 W m⁻²) |
 
 The HAPI tolerance is set by HAPI's own Voigt routine, which is 2.4·10⁻⁵
 from mpmath near line centres for these parameters. HAPI's built-in second
@@ -244,9 +248,29 @@ with the Fortran where its state is the intended one (9100–10 000 cm⁻¹,
 CO₂ computed first). `CONTNM` also starts each band's output one output
 step above the band edge; those points are skipped.
 
-Pending: validation of column fluxes against
-the CKDMIP line-by-line benchmarks (LBLRTM, Hogan & Matricardi, GMD 13,
-6501 (2020)).
+### Column fluxes against CKDMIP
+The CKDMIP line-by-line fluxes (Hogan & Matricardi, GMD 13, 6501 (2020))
+were computed with LBLRTM, AER line file 3.6 and MT_CKD 3.2. The
+CKDMIP 4-angle flux files (software 0.8/0.9) carry an n-stream upwelling
+bug, fixed in CKDMIP 1.1 ("Fixed bug in n-stream longwave solver in
+upwelling"): their upward fluxes are shifted by one layer. We therefore
+compare upward fluxes and heating rates with the single-angle files
+(diffusivity 1.66, a separate routine) and our own single-angle run, and
+downward fluxes with both. With the 4-angle upward fluxes the OLR
+appears ~2 W m⁻² off; with the single-angle files it agrees to −0.4.
+
+The remaining differences are spectroscopic, not numerical: the same
+layer optical depths agree with LBLRTM 12.17 to 10⁻³ on identical lines
+(table above). The surface downward flux is ~0.7 W m⁻² lower than CKDMIP
+in the mean; we attribute it to the water-vapour continuum update from
+MT_CKD 3.2 to 4.3 (Mlawer et al. 2024, JGR e2024JD041366, describe the
+4.x revisions and their effect on downwelling longwave flux) plus the
+line-list change. A few isolated downward-flux differences of 5–12
+W m⁻² (columns 9, 17, 19, near the surface) occur at single half-levels
+where the water vapour mole fraction jumps tenfold between adjacent
+layers; they appear against both reference files, so they come from the
+layer treatment (CKDMIP's LBLRTM layer-mean optical depths and its
+linear-in-τ source versus ours), not from the angular quadrature.
 
 ## Known limitations
 - MT_CKD 4.3 was fitted with AER's line file (v3.8.1, HITRAN-based); used
@@ -256,8 +280,8 @@ the CKDMIP line-by-line benchmarks (LBLRTM, Hogan & Matricardi, GMD 13,
 - The MT_CKD CO₂ continuum is the complement of LBLRTM's CO₂ lines, which
   carry first-order line coupling (Lamouroux et al. 2015) from AER's line
   file; HITRAN2024 `.par` records do not, so CO₂ Q-branches (667, 720,
-  791 cm⁻¹) lack line mixing here. Its flux effect is quantified against
-  the CKDMIP line-by-line benchmark in part 3.
+  791 cm⁻¹) lack line mixing here. Its flux effect is within the CKDMIP
+  comparison above (CO₂ forcing errors ≤ 0.12 W m⁻² at TOA).
 - MT_CKD is defined to 20 000 cm⁻¹ (500 nm); the continuum is zero beyond.
 - The HSRS represents solar minimum (December 2019); solar-cycle
   variability (~0.1 % in total, several % in the UV) is not included.
