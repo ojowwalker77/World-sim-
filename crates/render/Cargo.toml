@@ -1,0 +1,21 @@
+[package]
+name = "worldsim-render"
+description = "Physically based spectral renderer for looking at world-sim scenes: thin-lens optics, measured materials, a sky lit by the engine's Sun and atmosphere"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+num-complex = "0.4"
+png = "0.18"
+worldsim-constants.workspace = true
+worldsim-radiation = { path = "../radiation" }
+worldsim-thermo = { path = "../thermo" }
+worldsim-units.workspace = true
+
+[dev-dependencies]
+worldsim-verify.workspace = true
+
+[lints]
+workspace = true
