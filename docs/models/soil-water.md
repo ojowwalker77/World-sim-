@@ -41,6 +41,9 @@ Boundaries:
   runs off (infiltration excess, Horton 1933). Evaporation demand beyond
   what the soil delivers with the surface at a dry head ψ_dry is likewise
   cut, and the rest is reported as unmet.
+- Ponded surface: water standing to depth h_p infiltrates with the surface
+  at ψ = h_p, up to all that is available (h_p + P Δt); the rest stays
+  standing, for the surface-flow model to route.
 - Base: free drainage q = K(ψ_N) (unit gradient), a water table (ψ = 0) or
   any fixed head, or no flow.
 
@@ -130,6 +133,8 @@ Tolerances fixed before running the comparisons.
 | Same steady test, harmonic face mean | closed form | order 2 ± 0.15; error < 1 mm at 80 cells | pass: orders 2.00, 2.00, 2.00; 8.4×10⁻⁶ m |
 | Celia 1990, harmonic face mean, 0.1 cm / 1 s and 1 cm / 10 s | SciPy oracle (arithmetic, fine grid) | ≤ 0.3 cm and ≤ 5 cm | pass: 0.086 cm and 2.55 cm |
 | Ponded infiltration into a free-draining column | late-time rate → K_s | 10⁻⁶ relative | pass |
+| Ponded water over a saturated column to a water table | Darcy: q = K_s (1 + h/L) | 10⁻¹⁰ relative | pass: 1.050000000000×10⁻⁶ m s⁻¹ |
+| Pond balance (with step halving) | infiltration + water left = depth + rate·Δt | 10⁻¹⁵ m | pass |
 | Hydraulic-function derivatives | central differences | 10⁻⁶ relative | pass |
 
 \* Amended after the first run: the steady-state runs take 10⁹ s steps and
@@ -142,8 +147,9 @@ tolerance, which brings each step's balance to round-off.
 ## Known limitations
 - Liquid flow only: no vapour diffusion, no hysteresis, no macropores or
   preferential flow, no air entrapment.
-- Ponded water is not stored at the surface: what cannot infiltrate runs
-  off in the same step (no depression storage yet).
+- With a plain supply, what cannot infiltrate runs off in the same step;
+  standing water and its routing belong to the surface-flow model, which
+  passes its depth through the pond boundary.
 - Not yet coupled to soil temperature and freezing, root uptake or a
   groundwater model; that is the next step.
 - The Celia et al. (1990) paper itself was not read; its set-up is taken
