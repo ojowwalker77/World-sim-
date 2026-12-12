@@ -135,6 +135,7 @@ fn mirror_glass_and_water_conserve_energy_in_a_furnace() {
             Material::Water {
                 water: Box::new(water),
                 waves: None,
+                flow: None,
             },
             Material::Diffuse(Tabulated::constant(1.0)),
         ],

@@ -30,6 +30,10 @@ pub enum Material {
         water: Box<Water>,
         /// Wind waves on the surface (flat if `None`).
         waves: Option<std::sync::Arc<WaveField>>,
+        /// River flow from the engine's shallow-water solver: its surface
+        /// slope tilts the mean surface (scene x, z = solver x, y). Flat
+        /// mean surface where `None` or outside the solver's domain.
+        flow: Option<std::sync::Arc<worldsim_fluids::shallow_water::WaterField>>,
     },
     /// A smooth glass pane in front of an unlit interior: Fresnel
     /// reflection with refractive index n(λ); the transmitted light is
