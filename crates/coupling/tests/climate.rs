@@ -92,6 +92,22 @@ fn surface(m: &PrimitiveEquations) -> PlanetSurface {
     PlanetSurface::new(tiles)
 }
 
+/// Per tile: (enthalpy of soil + snow or slab + ice + snow, J m⁻²;
+/// enthalpy carried in by water so far, J m⁻²).
+fn surface_heat(c: &Climate) -> Vec<(f64, f64)> {
+    c.surface
+        .tiles
+        .iter()
+        .map(|t| match t {
+            SurfaceTile::Land { column, .. } => (
+                column.heat_content() + column.snow.enthalpy(),
+                column.water_enthalpy(),
+            ),
+            SurfaceTile::Ocean { slab, .. } => (slab.enthalpy(), slab.water_enthalpy()),
+        })
+        .collect()
+}
+
 #[test]
 fn a_day_of_earth_climate_conserves_water() {
     let m = earth_atmosphere();
@@ -99,6 +115,9 @@ fn a_day_of_earth_climate_conserves_water() {
     let mut climate = Climate::new(m, s);
     let w0 = climate.water_budget();
     let tiles0 = climate.surface.water();
+    let heat0 = surface_heat(&climate);
+    let mut stored = vec![0.0; heat0.len()];
+    let mut gross_heat = 0.0;
     let dt = 3600.0;
     let mut gross = 0.0;
     let (mut t_min, mut t_max) = (f64::MAX, f64::MIN);
@@ -110,10 +129,14 @@ fn a_day_of_earth_climate_conserves_water() {
                 .map(|x| x.evaporation.abs() + x.rain + x.snow)
                 .collect();
             gross += dt * c.integrate(&flux);
-            for e in c.surface.last_exchange().iter().flatten() {
+            let mut abs = Vec::new();
+            for (i, e) in c.surface.last_exchange().iter().flatten().enumerate() {
                 t_min = t_min.min(e.t_skin);
                 t_max = t_max.max(e.t_skin);
+                stored[i] += dt * e.storage;
+                abs.push(dt * e.storage.abs());
             }
+            gross_heat += c.integrate(&abs);
         })
         .unwrap();
     let w1 = climate.water_budget();
@@ -137,5 +160,15 @@ fn a_day_of_earth_climate_conserves_water() {
     );
     assert!(gross > 0.0);
     assert!((imbalance / gross).abs() < 1e-9);
+    let heat1 = surface_heat(&climate);
+    let d_heat: Vec<f64> = (0..heat1.len())
+        .map(|i| (heat1[i].0 - heat0[i].0) - stored[i] - (heat1[i].1 - heat0[i].1))
+        .collect();
+    let heat_residual = climate.integrate(&d_heat);
+    eprintln!(
+        "surface heat residual {heat_residual:.3e} J of {gross_heat:.3e} J ({:.2e})",
+        heat_residual / gross_heat
+    );
+    assert!((heat_residual / gross_heat).abs() < 1e-9);
     assert!(t_min > 180.0 && t_max < 340.0);
 }

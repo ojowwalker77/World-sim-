@@ -116,6 +116,7 @@ Tolerances fixed before the comparison runs.
 | Same cycle with the snow as snow vs as rain | snow insulates: less winter ice | snowy < bare | pass (0.32 m vs 1.93 m) |
 | 1.8 t m⁻² of ice under 90 kg m⁻² of snow, surface held at −30 °C, 60 days | base growth ṁ (h_f − h_Ih(T_b)) = ΔT / (Σ D/k_Sturm + Σ D/k_ice) | 1e-3 relative (quasi-steady: the ice keeps thickening) | pass (8.8558 vs 8.8584 W m⁻², 2.9e-4) |
 | Slab under ice | at the TEOS-10 freezing point | 1e-6 K | pass |
+| Same two-year cycles: heat ledger | ΔH = Σ storage Δt + `water_enthalpy()` (Q = 0) | 1e-12 of Σ \|storage\| Δt + \|H₀\| | pass (−3.8e-7 and 7.7e-7 J m⁻² of ~6e9) |
 
 ## Known limitations
 - Ice holds no salt (real first-year ice holds about 4–10 g/kg in brine

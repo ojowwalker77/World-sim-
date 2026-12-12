@@ -153,6 +153,9 @@ pub struct SeaIceSlab {
     pub conductivity: IceConductivity,
     /// Snow lying on the ice.
     pub snow: SnowPack,
+    /// Enthalpy brought in by fresh water (precipitation, less
+    /// evaporation), J m⁻²: a running total.
+    water_enthalpy: f64,
 }
 
 impl SeaIceSlab {
@@ -176,6 +179,7 @@ impl SeaIceSlab {
             q_flux: 0.0,
             conductivity: IceConductivity::Physical,
             snow: SnowPack::new(),
+            water_enthalpy: 0.0,
         })
     }
 
@@ -234,6 +238,15 @@ impl SeaIceSlab {
     /// slab's mass).
     pub fn total_mass(&self) -> f64 {
         self.slab_mass + self.ice_mass() + self.snow.mass()
+    }
+
+    /// Enthalpy carried in by fresh water so far, J m⁻² (rain and snow
+    /// joining the slab at its specific enthalpy, or the snow at theirs,
+    /// less evaporation): with the heat the skin passed down
+    /// ([`SurfaceExchange::storage`]) and the Q flux it closes the heat
+    /// budget, ΔH = Σ (storage + Q) Δt + this.
+    pub fn water_enthalpy(&self) -> f64 {
+        self.water_enthalpy
     }
 
     /// Enthalpy of ice and slab, J m⁻² (the conserved heat content).
@@ -385,6 +398,7 @@ impl SeaIceSlab {
         self.slab_mass += fresh;
         self.slab_enthalpy += fresh * h_slab;
         let carried = fresh * h_slab;
+        self.water_enthalpy += carried;
         self.t_skin = ts;
 
         self.exchange_with_slab()?;
@@ -512,6 +526,7 @@ impl SeaIceSlab {
         self.slab_enthalpy += out.runoff_enthalpy - out.unmet_evaporation * h_slab;
         self.slab_enthalpy += dt * self.q_flux;
         let carried = out.carried + out.runoff_enthalpy - out.unmet_evaporation * h_slab;
+        self.water_enthalpy += carried;
         self.t_skin = ts;
         self.exchange_with_slab()?;
         if self.cells.is_empty() {
