@@ -9,6 +9,7 @@
 
 pub mod boundary_layer;
 pub mod boussinesq;
+pub mod clouds;
 pub mod eos;
 pub mod flux;
 pub mod grid;

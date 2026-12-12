@@ -1,6 +1,7 @@
 //! Verification of the hydrostatic primitive-equation dynamical core.
 
 use std::f64::consts::PI;
+use worldsim_fluids::clouds::WarmRain;
 use worldsim_fluids::primitive::{
     saturation_adjustment, ColumnForcing, ColumnState, ColumnTendency, DryAir, HeldSuarez,
     Moisture, PrimitiveEquations, SurfaceExchange,
@@ -527,6 +528,52 @@ fn condensing_wave_closes_water_and_energy_budgets() {
     assert!(rain > 0.0 && de_cond > 0.0);
     assert!(
         water.abs() < 1e-8 && energy.abs() < 1e-8,
+        "{water} {energy}"
+    );
+}
+
+#[test]
+fn cloudy_wave_closes_water_and_energy_budgets() {
+    // With prognostic cloud water and warm rain, vapour + cloud water +
+    // precipitation is conserved, and the change of total energy equals
+    // what the microphysics added (condensation, evaporation, melting).
+    // The troposphere below σ = 0.3 starts saturated, so that the wave's
+    // ascent forms cloud in warm air within the run.
+    let rh = |lat: f64, s: f64| {
+        if s < 0.3 {
+            0.0
+        } else {
+            let t = jw_t(lat, s);
+            humid_air::saturation_specific_humidity_si(t, s * P0, t < 273.16)
+        }
+    };
+    let mv = Moisture::water_vapour().with_clouds(WarmRain::default());
+    let mut m = moist_wave(mv, rh);
+    let (_, e0) = m.mass_and_energy();
+    let (w0, _, _) = m.water_budget();
+    let dt = m.stable_time_step(1.0);
+    m.advance_to(secs(2.0 * DAY), dt);
+    let (_, e1) = m.mass_and_energy();
+    let (w1, fallen, de) = m.water_budget();
+    let cloud = m.cloud_water();
+    let (dw, dde) = m.projection_defect();
+    let water = (w1 + cloud + fallen - dw - w0) / w0;
+    let energy = (e1 - e0 - de - dde) / e0;
+    let rain: f64 = m.surface_exchange().iter().map(|x| x.rain).sum();
+    eprintln!(
+        "cloudy wave, 2 days: cloud water {cloud:.3e} kg, precipitation {fallen:.3e} kg, \
+         truncation defect: water {:.2e}, energy {:.2e} (relative); \
+         residual: water {water:.2e}, energy {energy:.2e}",
+        dw / w0,
+        dde / e0
+    );
+    assert!(cloud > 0.0 && fallen > 0.0 && rain > 0.0);
+    // The microphysics is exact on the grid (tests/clouds.rs); what is
+    // left here is the spectral transport of the rough, intermittent q and
+    // q_c fields (1.6e-10 for the same q without condensation), bounded as
+    // pre-registered in docs/models/clouds.md.
+    assert!(
+        water.abs() < 1e-5 && energy.abs() < 1e-5,
         "{water} {energy}"
     );
 }
