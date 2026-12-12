@@ -44,6 +44,9 @@
 //!   liquid water and runoff, settling, penetrating sunlight, wet-snow
 //!   grain growth), solved together with the soil of a land column.
 //!   Model card: `snow.md`.
+//! - [`soil`]: thermal and hydraulic properties of a soil from its sand,
+//!   clay and organic content (CLM5: Cosby, Clapp–Hornberger, Johansen/
+//!   Farouki, de Vries). Model card: `soil-properties.md`.
 //! - [`atmosphere_surface`]: runs land and sea-ice tiles under the global
 //!   atmosphere (`worldsim_fluids::primitive`), exchanging fluxes and
 //!   implicit corrections each step. Model card:
@@ -68,6 +71,7 @@ pub mod interface;
 pub mod phase_change;
 pub mod sea_ice;
 pub mod snow;
+pub mod soil;
 pub mod splitting;
 pub mod surface;
 pub mod thermoelastic;
