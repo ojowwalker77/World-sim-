@@ -69,7 +69,14 @@ contents: backward Euler in the cell energies U_i, Newton with a
 tridiagonal Jacobian using dT/dU from a safeguarded scalar inversion of
 the monotone U(T) per cell; conductivities lagged at the start of the step;
 moving water carries upwind liquid enthalpy; infiltrating water arrives at
-a given temperature. First order in time.
+a given temperature. First order in time. Water faces take the harmonic
+mean of the two cells' conductivities (half cells in series, so ice-filled
+cells pass only what their liquid can); the surface face under a ponding
+or drying limit takes the integral mean of K over the top half cell
+(`soil-water.md`), so a drying surface still draws water from below. The
+step splits into `begin` (water half), `heat_into` (heat taken through
+the surface for a trial surface temperature) and `finish`, so a land skin
+can solve its energy balance against the ground before committing.
 
 ## Verification
 Tolerances fixed before running the comparisons.

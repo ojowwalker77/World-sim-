@@ -38,7 +38,8 @@ use worldsim_units::si::acceleration::meter_per_second_squared;
 use crate::sea_ice::ice_enthalpy;
 use crate::soil::SoilThermal;
 use crate::soil_water::{
-    BottomBoundary, FaceMean, Retention, SoilWaterColumn, SoilWaterError, TopBoundary, WaterStep,
+    BottomBoundary, FaceMean, Retention, SoilWaterColumn, SoilWaterError, SurfaceMean, TopBoundary,
+    WaterStep,
 };
 use crate::surface::SurfaceError;
 
@@ -174,7 +175,7 @@ impl From<SurfaceError> for GroundError {
 }
 
 /// A column of ground holding water, ice and heat.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Ground {
     water: SoilWaterColumn,
     thermal: Vec<SoilThermal>,
@@ -216,6 +217,7 @@ impl Ground {
         // Faces in series: a face beside an ice-filled cell passes only
         // what that cell's liquid can.
         water.face_mean = FaceMean::Harmonic;
+        water.surface_mean = SurfaceMean::Integral;
         let heads: Vec<f64> = water.depths().iter().map(|&d| psi(d)).collect();
         water.set_heads(&heads);
         let t: Vec<f64> = water.depths().iter().map(|&d| t0(d)).collect();
@@ -372,10 +374,10 @@ impl Ground {
         Err(GroundError::NoConvergence)
     }
 
-    /// Advances water and heat by `dt` s. `supply_temperature` is the
-    /// temperature of water infiltrating at the surface, K;
-    /// `bottom_heat` the heat flux into the column through its base,
-    /// W m⁻² (geothermal); `sink` a volumetric uptake per cell, s⁻¹.
+    /// Advances water and heat by `dt` s. Water crossing the surface (in
+    /// or out) does so at `surface_temperature` K; `bottom_heat` is the
+    /// heat flux into the column through its base, W m⁻² (geothermal);
+    /// `sink` a volumetric uptake per cell, s⁻¹.
     #[allow(clippy::too_many_arguments)]
     pub fn step(
         &mut self,
@@ -383,80 +385,140 @@ impl Ground {
         heat_top: HeatTop,
         bottom_heat: f64,
         water_top: TopBoundary,
-        supply_temperature: f64,
+        surface_temperature: f64,
         water_bottom: BottomBoundary,
         sink: &[f64],
     ) -> Result<GroundStep, GroundError> {
+        let p = self.begin(dt, water_top, surface_temperature, water_bottom, sink)?;
+        self.finish(p, heat_top, bottom_heat)
+    }
+
+    /// First half of a step: moves the water (at the old temperatures) and
+    /// sets up the heat balance. The heat half can then be tried for
+    /// several surface conditions ([`Ground::heat_into`]) before it is
+    /// committed ([`Ground::finish`]).
+    pub fn begin(
+        &self,
+        dt: f64,
+        water_top: TopBoundary,
+        surface_temperature: f64,
+        water_bottom: BottomBoundary,
+        sink: &[f64],
+    ) -> Result<PendingStep, GroundError> {
         let c = water_constants()?;
         let n = self.t.len();
+        let mut water = self.water.clone();
         // Ice in each cell at the old temperatures.
         let heads: Vec<f64> = self
             .t
             .iter()
             .map(|&t| c.latent * (t - c.t_melt) / (c.g * c.t_melt))
             .collect();
-        self.water.set_freezing(&heads, &vec![1.0; n]);
+        water.set_freezing(&heads, &vec![1.0; n]);
         let mut target = self.u.clone();
-
-        // Water.
-        let saved = self.water.clone();
-        let ws = match self.water.step(dt, water_top, water_bottom, sink) {
-            Ok(s) => s,
-            Err(e) => {
-                self.water = saved;
-                return Err(e.into());
-            }
-        };
-        let faces = self.water.face_water().to_vec();
+        let ws = water.step(dt, water_top, water_bottom, sink)?;
+        let faces = water.face_water().to_vec();
         let h_at = |i: usize| liquid(self.t[i], &c).0;
         let mut advected = 0.0;
         for (j, &wj) in faces.iter().enumerate() {
-            let e = if j == 0 {
-                let h = if wj > 0.0 {
-                    liquid(supply_temperature, &c).0
-                } else {
-                    h_at(0)
-                };
-                advected += c.rho * wj * h;
-                target[0] += c.rho * wj * h;
-                continue;
+            if j == 0 {
+                let e = c.rho * wj * liquid(surface_temperature, &c).0;
+                advected += e;
+                target[0] += e;
             } else if j == n {
                 let e = c.rho * wj * h_at(n - 1);
                 advected -= e;
                 target[n - 1] -= e;
-                continue;
             } else {
                 let up = if wj > 0.0 { j - 1 } else { j };
-                c.rho * wj * h_at(up)
-            };
-            target[j - 1] -= e;
-            target[j] += e;
+                let e = c.rho * wj * h_at(up);
+                target[j - 1] -= e;
+                target[j] += e;
+            }
         }
         if !sink.is_empty() {
             for i in 0..n {
-                let e = c.rho * sink[i] * self.water.thicknesses()[i] * dt * h_at(i);
+                let e = c.rho * sink[i] * water.thicknesses()[i] * dt * h_at(i);
                 advected -= e;
                 target[i] -= e;
             }
         }
-
-        // Heat, at the new water contents.
-        let w = self.water.water_fractions();
-        let dz = self.water.thicknesses().to_vec();
-        // Half-cell resistances from the conductivity at the start.
+        // Half-cell resistances from the conductivity at the start of the
+        // heat half.
+        let w = water.water_fractions();
         let mut half = Vec::with_capacity(n);
         for i in 0..n {
             let s = self.heat_state(i, w[i], self.t[i], &c)?;
             let ice_vol = s.ice * c.rho / crate::sea_ice::ice_density(self.t[i].min(c.t_melt))?;
             let k = self.thermal[i].conductivity(s.liquid, ice_vol, self.t[i]);
-            half.push(0.5 * dz[i] / k);
+            half.push(0.5 * water.thicknesses()[i] / k);
         }
+        Ok(PendingStep {
+            dt,
+            water,
+            water_step: ws,
+            target,
+            half,
+            advected,
+        })
+    }
+
+    /// Heat conducted into the ground through the surface (W m⁻²) over a
+    /// pending step with the surface condition `heat_top`.
+    pub fn heat_into(
+        &self,
+        p: &PendingStep,
+        heat_top: HeatTop,
+        bottom_heat: f64,
+    ) -> Result<f64, GroundError> {
+        let (t, _) = self.solve_heat(p, heat_top, bottom_heat)?;
+        Ok(match heat_top {
+            HeatTop::Temperature(ts) => (ts - t[0]) / p.half[0],
+            HeatTop::Flux(f) => f,
+        })
+    }
+
+    /// Commits a pending step with the surface condition `heat_top`.
+    pub fn finish(
+        &mut self,
+        p: PendingStep,
+        heat_top: HeatTop,
+        bottom_heat: f64,
+    ) -> Result<GroundStep, GroundError> {
+        let (t, u) = self.solve_heat(&p, heat_top, bottom_heat)?;
+        let heat_in_top = match heat_top {
+            HeatTop::Temperature(ts) => p.dt * (ts - t[0]) / p.half[0],
+            HeatTop::Flux(f) => p.dt * f,
+        };
+        self.water = p.water;
+        self.t = t;
+        self.u = u;
+        Ok(GroundStep {
+            water: p.water_step,
+            heat_in_top,
+            heat_in_bottom: p.dt * bottom_heat,
+            advected: p.advected,
+        })
+    }
+
+    /// Implicit heat balance of a pending step: new temperatures and cell
+    /// energies.
+    fn solve_heat(
+        &self,
+        p: &PendingStep,
+        heat_top: HeatTop,
+        bottom_heat: f64,
+    ) -> Result<(Vec<f64>, Vec<f64>), GroundError> {
+        let c = water_constants()?;
+        let n = self.t.len();
+        let dt = p.dt;
+        let half = &p.half;
+        let w = p.water.water_fractions();
         let mut t = self.t.clone();
-        let mut u: Vec<f64> = target.clone();
+        let mut u: Vec<f64> = p.target.clone();
         let mut dtdu = vec![0.0; n];
         let (mut lo, mut di, mut up, mut res) =
             (vec![0.0; n], vec![0.0; n], vec![0.0; n], vec![0.0; n]);
-        let mut converged = false;
         let mut polished = false;
         for _ in 0..60 {
             for i in 0..n {
@@ -466,7 +528,7 @@ impl Ground {
             }
             // Residual: U − target − dt × (heat in − heat out).
             for i in 0..n {
-                res[i] = u[i] - target[i];
+                res[i] = u[i] - p.target[i];
                 di[i] = 1.0;
                 lo[i] = 0.0;
                 up[i] = 0.0;
@@ -493,8 +555,7 @@ impl Ground {
             let norm = res.iter().fold(0.0f64, |m, r| m.max(r.abs()));
             if norm <= 1e-9 * dt {
                 if polished {
-                    converged = true;
-                    break;
+                    return Ok((t, u));
                 }
                 polished = true;
             }
@@ -503,22 +564,26 @@ impl Ground {
                 u[i] -= delta[i];
             }
         }
-        if !converged {
-            self.water = saved;
-            return Err(GroundError::NoConvergence);
-        }
-        let heat_in_top = match heat_top {
-            HeatTop::Temperature(ts) => dt * (ts - t[0]) / half[0],
-            HeatTop::Flux(f) => dt * f,
-        };
-        self.t = t;
-        self.u = u;
-        Ok(GroundStep {
-            water: ws,
-            heat_in_top,
-            heat_in_bottom: dt * bottom_heat,
-            advected,
-        })
+        Err(GroundError::NoConvergence)
+    }
+}
+
+/// A ground step whose water half is done and whose heat half waits for
+/// the surface condition.
+#[derive(Debug, Clone)]
+pub struct PendingStep {
+    dt: f64,
+    water: SoilWaterColumn,
+    water_step: WaterStep,
+    target: Vec<f64>,
+    half: Vec<f64>,
+    advected: f64,
+}
+
+impl PendingStep {
+    /// Water exchanged by the water half.
+    pub fn water_step(&self) -> &WaterStep {
+        &self.water_step
     }
 }
 

@@ -3,7 +3,7 @@
 
 use worldsim_coupling::soil::SoilTexture;
 use worldsim_coupling::soil_water::{
-    BottomBoundary, FaceMean, Retention, SoilWaterColumn, TopBoundary, WaterStep,
+    BottomBoundary, FaceMean, Retention, SoilWaterColumn, SurfaceMean, TopBoundary, WaterStep,
 };
 use worldsim_verify::observed_orders;
 
@@ -160,6 +160,62 @@ fn evaporation_is_limited_by_soil_delivery() {
     );
     assert_eq!(last.unmet_demand, 0.0);
     assert!((last.infiltration / 1e9 - small).abs() < 1e-20);
+}
+
+/// Evaporation capacity (m/s, negative) with the surface at `dry` m.
+fn evaporation_capacity(face: FaceMean, surface: SurfaceMean, dry: f64, cells: usize) -> f64 {
+    let mut col = SoilWaterColumn::uniform(GARDNER, 1.0, cells, -0.5).unwrap();
+    col.face_mean = face;
+    col.surface_mean = surface;
+    let top = TopBoundary::Supply {
+        rate: -1e-6,
+        dry_head: dry,
+    };
+    if surface == SurfaceMean::Integral {
+        let (_, last) = to_steady(&mut col, top, BottomBoundary::Head(0.0));
+        return last.infiltration / 1e9;
+    }
+    // The two-point face is only shown to fail: its rate after a day.
+    let mut q = 0.0;
+    for _ in 0..24 {
+        q = col
+            .step(3600.0, top, BottomBoundary::Head(0.0), &[])
+            .unwrap()
+            .infiltration
+            / 3600.0;
+    }
+    q
+}
+
+/// With harmonic faces a two-point surface mean of K(dry) ≈ 0 shuts
+/// evaporation off; the integral mean recovers the closed form (at a very
+/// dry surface to first order in the grid: gravity across the steep top
+/// half cell is neglected).
+#[test]
+fn integral_surface_mean_delivers_evaporation() {
+    let (alpha, ks, len) = (2.0f64, 1e-6, 1.0);
+    let capacity =
+        |dry: f64| ks * ((alpha * dry).exp() - (-alpha * len).exp()) / (1.0 - (-alpha * len).exp());
+    let moist = evaporation_capacity(FaceMean::Harmonic, SurfaceMean::Integral, -3.0, 80);
+    eprintln!(
+        "dry -3 m: {moist:.6e} vs closed form {:.6e} m/s",
+        capacity(-3.0)
+    );
+    assert!(((moist - capacity(-3.0)) / capacity(-3.0)).abs() < 5e-3);
+    let exact = capacity(-1000.0);
+    let mut errors = Vec::new();
+    for n in [20usize, 40, 80] {
+        let q = evaporation_capacity(FaceMean::Harmonic, SurfaceMean::Integral, -1000.0, n);
+        errors.push(((q - exact) / exact).abs());
+    }
+    let orders = observed_orders(&[0.05, 0.025, 0.0125], &errors);
+    let two_point = evaporation_capacity(FaceMean::Harmonic, SurfaceMean::Face, -1000.0, 80);
+    eprintln!(
+        "dry -1000 m: relative errors {errors:?}, orders {orders:?}; two-point face {two_point:.3e} vs {exact:.6e} m/s"
+    );
+    assert!(errors[2] < 0.015);
+    assert!(orders.iter().all(|&p| p > 0.8));
+    assert!((two_point / exact).abs() < 0.01);
 }
 
 #[test]

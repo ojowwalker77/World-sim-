@@ -33,8 +33,9 @@
 //!   low-Mach ideal-gas flow; the burning velocity is its eigenvalue. Model
 //!   card: `premixed-flame.md`.
 //! - [`surface`]: the lower boundary of the atmosphere: the skin energy
-//!   balance over land (a soil conduction column) and ocean (a TEOS-10
-//!   slab mixed layer), with implicit fluxes and exact energy and water
+//!   balance over land (a soil conduction column, or [`ground`] with soil
+//!   water, ice and a Kelvin surface humidity) and ocean (a TEOS-10 slab
+//!   mixed layer), with implicit fluxes and exact energy and water
 //!   hand-over. Model card: `surface-energy-balance.md`.
 //! - [`sea_ice`]: thermodynamic sea ice on a slab ocean: an implicit
 //!   enthalpy column that freezes out of the mixed layer, melts at both
