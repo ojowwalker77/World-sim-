@@ -274,6 +274,46 @@ impl FaceMean {
     }
 }
 
+/// Conductivity of the half cell between the surface, held at head h,
+/// and the top cell's centre, at head ψ₁.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SurfaceMean {
+    /// The [`FaceMean`] of K(h) and K(ψ₁).
+    Face,
+    /// The integral (Kirchhoff) mean K̄ = ∫_h^ψ₁ K dψ / (ψ₁ − h), exact
+    /// for steady flow through the half cell when gravity is negligible
+    /// beside the head gradient (q = −dΦ/dz with Φ = ∫K dψ). It lets a
+    /// drying surface pass what the soil just below it can deliver, which
+    /// a two-point mean of K(h) ≈ 0 does not; under ice K is the frozen
+    /// cell's throughout.
+    Integral,
+}
+
+/// ∫ f over [a, b] by 8-point Gauss–Legendre on `panels` equal panels.
+fn gauss_panels(f: &dyn Fn(f64) -> f64, a: f64, b: f64, panels: usize) -> f64 {
+    const X: [f64; 4] = [
+        0.183_434_642_495_649_8,
+        0.525_532_409_916_329,
+        0.796_666_477_413_626_7,
+        0.960_289_856_497_536_3,
+    ];
+    const W: [f64; 4] = [
+        0.362_683_783_378_362,
+        0.313_706_645_877_887_3,
+        0.222_381_034_453_374_5,
+        0.101_228_536_290_376_3,
+    ];
+    let h = (b - a) / panels as f64;
+    let mut sum = 0.0;
+    for p in 0..panels {
+        let mid = a + (p as f64 + 0.5) * h;
+        for (x, w) in X.iter().zip(&W) {
+            sum += w * (f(mid - 0.5 * h * x) + f(mid + 0.5 * h * x));
+        }
+    }
+    0.5 * h * sum
+}
+
 /// Upper boundary of a soil-water column.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum TopBoundary {
@@ -367,7 +407,7 @@ enum Top {
 }
 
 /// A vertical soil column of finite-volume cells holding liquid water.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SoilWaterColumn {
     dz: Vec<f64>,
     depth: Vec<f64>,
@@ -388,6 +428,9 @@ pub struct SoilWaterColumn {
     pub compressibility: f64,
     /// How a face's conductivity is formed from the two cells beside it.
     pub face_mean: FaceMean,
+    /// How the surface face's conductivity is formed under a head
+    /// condition (ponding or drying limits, prescribed head).
+    pub surface_mean: SurfaceMean,
     /// Newton tolerance on the water balance of a cell, m of water per
     /// step.
     pub tolerance: f64,
@@ -423,6 +466,7 @@ impl SoilWaterColumn {
             face_water: vec![0.0; cells.len() + 1],
             compressibility: water_compressibility(),
             face_mean: FaceMean::Arithmetic,
+            surface_mean: SurfaceMean::Face,
             tolerance: 1e-14,
             max_iterations: 60,
             max_halvings: 12,
@@ -555,6 +599,46 @@ impl SoilWaterColumn {
                 dk: if x < pe { dk } else { 0.0 },
             }
         }
+    }
+
+    /// Integral mean of cell `i`'s conductivity (seen through its ice)
+    /// between heads `h` and `a`, and its derivative with `a`.
+    fn integral_mean_k(&self, i: usize, h: f64, a: f64) -> (f64, f64) {
+        let ka = self.boundary_k(i, a);
+        let span = a - h;
+        if span.abs() <= 1e-9 * (1.0 + h.abs().max(a.abs())) {
+            return (ka, 0.0);
+        }
+        let (lo, hi) = if span > 0.0 { (h, a) } else { (a, h) };
+        let m = self.integral_k(i, lo, hi) / (hi - lo);
+        (m, (ka - m) / span)
+    }
+
+    /// ∫ K dψ over [lo, hi] for cell `i` (K constant above air entry and
+    /// above the freezing head): Gauss–Legendre, on ln|ψ| where ψ < −1 m
+    /// (K falls as a power of |ψ| there) and on ψ above.
+    fn integral_k(&self, i: usize, lo: f64, hi: f64) -> f64 {
+        let cap = self.soil[i].air_entry().min(self.freeze_head[i]);
+        let mut total = 0.0;
+        if hi > cap {
+            total += (hi - lo.max(cap)) * self.boundary_k(i, cap);
+        }
+        let hi = hi.min(cap);
+        if hi <= lo {
+            return total;
+        }
+        let k = |psi: f64| self.boundary_k(i, psi);
+        let split = -1.0f64;
+        if hi > split {
+            let a = lo.max(split);
+            total += gauss_panels(&k, a, hi, 8);
+        }
+        if lo < split {
+            let (s0, s1) = ((-hi.min(split)).ln(), (-lo).ln());
+            let panels = (((s1 - s0) / 0.5).ceil() as usize).max(1);
+            total += gauss_panels(&|s: f64| k(-s.exp()) * s.exp(), s0, s1, panels);
+        }
+        total
     }
 
     /// Conductivity at the far side of a boundary face held at head `h`,
@@ -793,10 +877,18 @@ impl SoilWaterColumn {
             Top::Flux(r) => (r, 0.0),
             Top::Head(h) => {
                 let c = props[0];
-                let (kf, w, _) = self.face_mean.of(c.k, self.boundary_k(0, h));
                 let half = 0.5 * self.dz[0];
                 let g = 1.0 - (c.head - h) / half;
-                (kf * g, w * c.dk * g - kf * c.dhead / half)
+                match self.surface_mean {
+                    SurfaceMean::Face => {
+                        let (kf, w, _) = self.face_mean.of(c.k, self.boundary_k(0, h));
+                        (kf * g, w * c.dk * g - kf * c.dhead / half)
+                    }
+                    SurfaceMean::Integral => {
+                        let (km, dkm) = self.integral_mean_k(0, h, c.head);
+                        (km * g, dkm * c.dhead * g - km * c.dhead / half)
+                    }
+                }
             }
         };
         a.res[0] -= q_top;

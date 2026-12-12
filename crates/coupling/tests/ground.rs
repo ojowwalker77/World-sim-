@@ -5,7 +5,7 @@ use worldsim_coupling::analytic::{NeumannMelting, NeumannPhase};
 use worldsim_coupling::ground::{Ground, GroundLayer, HeatTop};
 use worldsim_coupling::soil::{SoilTexture, SoilThermal};
 use worldsim_coupling::soil_water::{
-    BottomBoundary, FaceMean, Retention, SoilWaterColumn, TopBoundary,
+    BottomBoundary, FaceMean, Retention, SoilWaterColumn, SurfaceMean, TopBoundary,
 };
 use worldsim_thermo::seawater::{gibbs_si, STANDARD_PRESSURE as P0};
 
@@ -150,6 +150,7 @@ fn unfrozen_ground_moves_water_like_the_water_solver() {
     let mut g = Ground::new(&[layer], |_| -1.0, |_| 285.0).unwrap();
     let mut w = SoilWaterColumn::uniform(soil, 1.0, 20, -1.0).unwrap();
     w.face_mean = FaceMean::Harmonic;
+    w.surface_mean = SurfaceMean::Integral;
     let top = TopBoundary::Supply {
         rate: 5e-3 / 3600.0,
         dry_head: -1000.0,

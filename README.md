@@ -372,3 +372,10 @@ Frozen ground sheds rain, a freezing front draws water up from below, and
 moving water carries its heat. A thaw front matches the Neumann solution to
 0.24 %; a year of freezing, thawing and rain conserves water to 10⁻¹⁵ m and
 energy to 3×10⁻⁶ J m⁻². Model card `docs/models/frozen-ground.md`.
+
+The land surface can now stand on this ground (`LandColumn::with_ground`):
+rain and snowmelt soak in or run off, evaporation draws on the soil water
+and slows as the top dries (Kelvin equation for the surface humidity), and
+frozen ground sheds rain. Water and heat budgets close across air, snow
+and soil. Model card `docs/models/surface-energy-balance.md`, "Land over
+ground".

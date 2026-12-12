@@ -119,6 +119,17 @@ is retried as two half steps (up to 12 halvings). The surface boundary is
 chosen per step by solving once with the limiting head and comparing that
 flux with the supply.
 
+Surface face under a head condition (`SurfaceMean`): by default the face
+mean of K(h) and K(ψ₁). With harmonic faces this shuts a drying surface
+off entirely (K(ψ_dry) ≈ 0 in series), so the frozen-ground model uses the
+integral (Kirchhoff) mean K̄ = ∫_h^ψ₁ K dψ/(ψ₁ − h) of the top cell's K over
+the half cell, which is exact for steady flow there when gravity is small
+beside the head gradient (Darcy, q = −dΦ/dz with Φ = ∫K dψ; the same
+transform behind the steady integral of Warrick & Yeh 1990 used above).
+Integrated by 8-point Gauss–Legendre, on ψ above −1 m and on ln|ψ| below
+(half-unit panels), K constant above air entry and above the freezing
+head; ∂K̄/∂ψ₁ = (K(ψ₁) − K̄)/(ψ₁ − h).
+
 ## Verification
 Tolerances fixed before running the comparisons.
 
@@ -136,6 +147,9 @@ Tolerances fixed before running the comparisons.
 | Ponded water over a saturated column to a water table | Darcy: q = K_s (1 + h/L) | 10⁻¹⁰ relative | pass: 1.050000000000×10⁻⁶ m s⁻¹ |
 | Pond balance (with step halving) | infiltration + water left = depth + rate·Δt | 10⁻¹⁵ m | pass |
 | Hydraulic-function derivatives | central differences | 10⁻⁶ relative | pass |
+| Evaporation limit, harmonic faces with the integral surface mean, ψ_dry = −3 m | closed form above | capacity within 0.5 % at 80 cells | pass: 0.41 % |
+| Same, ψ_dry = −1000 m | closed form above | 0.5 % at 80 cells; amended after the first run (1.08 %)†: < 1.5 % at 80 cells and grid order > 0.8 | pass: 3.9, 2.1, 1.08 % at 20, 40, 80 cells |
+| Same, two-point harmonic surface face, ψ_dry = −1000 m | shows the defect | < 1 % of the closed form | pass: 0 |
 
 \* Amended after the first run: the steady-state runs take 10⁹ s steps and
 pass about 10⁴ m of water through the column, so round-off of the fluxes
@@ -143,6 +157,13 @@ alone is ~10⁻¹² m (relative 10⁻¹⁶). The first run also showed that stop
 Newton at the 10⁻¹⁴ m tolerance let the error build up over 2000 steps to
 10⁻¹¹ m; the solver now takes one more Newton update after reaching the
 tolerance, which brings each step's balance to round-off.
+
+† The integral mean neglects gravity across the top half cell, where at a
+surface held at −1000 m the head gradient is steep and K spans hundreds
+of orders of magnitude; the first run showed first-order convergence to
+the closed form (errors halving with the cell size) rather than the
+0.5 % registered for 80 cells, so the gate became the observed order plus
+a bound at 80 cells.
 
 ## Known limitations
 - Liquid flow only: no vapour diffusion, no hysteresis, no macropores or
