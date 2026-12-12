@@ -19,6 +19,8 @@
 
 use crate::longwave::{fluxes_no_scattering, AngularQuadrature};
 use crate::shortwave::{adding, delta_scale, layer_response, LayerResponse};
+pub use crate::tripleclouds::Optics;
+use crate::tripleclouds::{self, CloudGeometry, Settings};
 
 /// State of one column, SI units, top to bottom.
 #[derive(Debug, Clone, Copy)]
@@ -73,6 +75,30 @@ pub struct Surface {
     pub emissivity: f64,
 }
 
+/// Clouds of a column, per layer (K values each), for
+/// [`ColumnRadiation::compute_all_sky`].
+#[derive(Debug, Clone, Copy)]
+pub struct Clouds<'a> {
+    /// Cloud fraction (0–1).
+    pub fraction: &'a [f64],
+    /// Liquid water path, grid-box mean, kg m⁻².
+    pub liquid_water_path: &'a [f64],
+    /// Ice water path, grid-box mean, kg m⁻².
+    pub ice_water_path: &'a [f64],
+    /// Effective radius of the droplets, m.
+    pub liquid_effective_radius: &'a [f64],
+    /// Effective radius of the ice particles, m.
+    pub ice_effective_radius: &'a [f64],
+    /// Fractional standard deviation of the in-cloud water content
+    /// (horizontal inhomogeneity; 1.0 in the ECMWF model up to cycle 45R1).
+    pub fractional_std: f64,
+    /// Overlap decorrelation length, m: adjacent layers overlap with
+    /// α = exp(−Δz/L), Δz between layer midpoints (Hogan & Illingworth
+    /// 2000). Shonk et al. (Q. J. R. Meteorol. Soc. 136, 1191 (2010)) fit
+    /// L = 2.899 − 0.02759 |latitude/°| km.
+    pub decorrelation_length: f64,
+}
+
 /// Longwave optical properties, one spectral point at a time.
 pub trait LongwaveOptics: Send + Sync {
     /// Number of spectral points (bands × g-points).
@@ -90,6 +116,12 @@ pub trait LongwaveOptics: Send + Sync {
         b_layer: &mut [f64],
         b_half: &mut [f64],
     ) -> f64;
+    /// In-cloud optical properties at point `i` (delta-Eddington scaled)
+    /// for in-cloud liquid and ice water paths (kg m⁻²) and effective
+    /// radii (m); `None` if the model has no cloud optics.
+    fn cloud(&self, _i: usize, _liquid: (f64, f64), _ice: (f64, f64)) -> Option<Optics> {
+        None
+    }
 }
 
 /// Shortwave optical properties, one spectral point at a time.
@@ -108,6 +140,10 @@ pub trait ShortwaveOptics: Send + Sync {
         ssa: &mut [f64],
         asym: &mut [f64],
     ) -> f64;
+    /// As [`LongwaveOptics::cloud`].
+    fn cloud(&self, _i: usize, _liquid: (f64, f64), _ice: (f64, f64)) -> Option<Optics> {
+        None
+    }
 }
 
 /// Fluxes and heating rates of one column.
@@ -284,19 +320,175 @@ impl<L: LongwaveOptics, S: ShortwaveOptics> ColumnRadiation<L, S> {
         }
 
         // Heating rates from flux convergence.
-        for k in 0..nk {
-            let dp = col.p_half[k + 1] - col.p_half[k];
-            let c = col.gravity / (col.cp[k] * dp);
-            let net_sw_top = out.sw_up[k] - out.sw_down[k];
-            let net_sw_bot = out.sw_up[k + 1] - out.sw_down[k + 1];
-            let net_lw_top = out.lw_up[k] - out.lw_down[k];
-            let net_lw_bot = out.lw_up[k + 1] - out.lw_down[k + 1];
-            out.dtdt_sw[k] = c * (net_sw_bot - net_sw_top);
-            out.dtdt_lw[k] = c * (net_lw_bot - net_lw_top);
-        }
-        out.surface_sw_absorbed = out.sw_down[nk] - out.sw_up[nk];
-        out.surface_lw_down = out.lw_down[nk];
+        heating_rates(col, out);
     }
+}
+
+impl<L: LongwaveOptics, S: ShortwaveOptics> ColumnRadiation<L, S> {
+    /// Like [`compute`](Self::compute) with clouds, using the Tripleclouds
+    /// solver (`tripleclouds`) for both spectral ranges: clear sky and two
+    /// cloudy regions per layer, exponential–random overlap, longwave
+    /// scattering by clouds, Planck source linear in optical depth between
+    /// half levels with diffusivity 1.66 (ecRad's scheme). Clear-sky
+    /// fluxes of the same calculation are not returned. The quadrature and
+    /// delta-scaling settings of the driver do not apply (cloud optics are
+    /// delta-Eddington scaled, gases are not, as ecRad).
+    pub fn compute_all_sky(
+        &self,
+        col: &Column,
+        clouds: &Clouds,
+        ws: &mut Workspace,
+        out: &mut ColumnOutput,
+    ) {
+        let nk = col.t_layer.len();
+        assert!(nk >= 2, "column needs at least two layers");
+        assert_eq!(col.p_half.len(), nk + 1, "p_half must have K+1 values");
+        assert_eq!(col.cp.len(), nk, "cp must have K values");
+        for a in [
+            clouds.fraction,
+            clouds.liquid_water_path,
+            clouds.ice_water_path,
+            clouds.liquid_effective_radius,
+            clouds.ice_effective_radius,
+        ] {
+            assert_eq!(a.len(), nk, "cloud fields must have K values");
+        }
+        assert!(clouds.decorrelation_length > 0.0);
+        for k in 0..nk {
+            assert!(
+                col.p_half[k + 1] > col.p_half[k],
+                "p_half must increase downward"
+            );
+        }
+        resolve_half_temperatures(col, &mut ws.t_half);
+        let settings = Settings::default();
+        // Overlap parameter between layers k and k+1 from the hydrostatic
+        // distance between their midpoints (ecRad set_overlap_param).
+        let r_over_g = worldsim_constants::si::K * worldsim_constants::si::N_A
+            / (crate::rayleigh::dry_air_molar_mass(col.gases.co2) * col.gravity);
+        let op: Vec<f64> = (0..nk - 1)
+            .map(|k| {
+                let dz = if col.p_half[k] > 0.0 {
+                    0.5 * r_over_g * ws.t_half[k + 1] * (col.p_half[k + 2] / col.p_half[k]).ln()
+                } else {
+                    r_over_g * ws.t_half[k + 1] * (col.p_half[k + 2] / col.p_half[k + 1]).ln()
+                };
+                (-dz / clouds.decorrelation_length).exp()
+            })
+            .collect();
+        let fsd = vec![clouds.fractional_std; nk];
+        let geometry = CloudGeometry {
+            fraction: clouds.fraction,
+            fractional_std: &fsd,
+            overlap_param: &op,
+        };
+        let in_cloud = |k: usize| {
+            let c = clouds.fraction[k].max(settings.cloud_fraction_threshold);
+            (
+                (
+                    clouds.liquid_water_path[k] / c,
+                    clouds.liquid_effective_radius[k],
+                ),
+                (clouds.ice_water_path[k] / c, clouds.ice_effective_radius[k]),
+            )
+        };
+        let cloud_optics = |i: usize, lw: bool| -> Vec<Optics> {
+            (0..nk)
+                .map(|k| {
+                    if clouds.fraction[k] <= 0.0 {
+                        return Optics::default();
+                    }
+                    let (l, ic) = in_cloud(k);
+                    if lw {
+                        self.longwave.cloud(i, l, ic)
+                    } else {
+                        self.shortwave.cloud(i, l, ic)
+                    }
+                    .expect("optics model without cloud optics")
+                })
+                .collect()
+        };
+
+        // Longwave.
+        let ng = self.longwave.n_points();
+        let pi = std::f64::consts::PI;
+        let (mut gas, mut cl, mut planck) = (vec![], vec![], vec![]);
+        let (mut emission, mut albedo) = (vec![0.0; ng], vec![0.0; ng]);
+        for i in 0..ng {
+            let b_s = self.longwave.point(
+                col,
+                &ws.t_half,
+                i,
+                &mut ws.tau,
+                &mut ws.b_layer,
+                &mut ws.b_half,
+            );
+            gas.push(ws.tau.clone());
+            planck.push(ws.b_half.iter().map(|b| pi * b).collect::<Vec<f64>>());
+            emission[i] = col.surface.emissivity * pi * b_s;
+            albedo[i] = 1.0 - col.surface.emissivity;
+            cl.push(cloud_optics(i, true));
+        }
+        let f =
+            tripleclouds::longwave(&gas, &cl, &planck, &emission, &albedo, &geometry, &settings);
+        out.lw_up.copy_from_slice(&f.up);
+        out.lw_down.copy_from_slice(&f.dn);
+
+        // Shortwave.
+        out.sw_up.fill(0.0);
+        out.sw_down.fill(0.0);
+        out.sw_down_direct.fill(0.0);
+        if col.cos_zenith > 0.0 && col.toa_solar_flux > 0.0 {
+            let ng = self.shortwave.n_points();
+            let (mut gas, mut cl, mut incoming) = (vec![], vec![], vec![0.0; ng]);
+            for i in 0..ng {
+                let frac = self
+                    .shortwave
+                    .point(col, i, &mut ws.tau, &mut ws.ssa, &mut ws.asym);
+                incoming[i] = frac * col.toa_solar_flux;
+                gas.push(
+                    (0..nk)
+                        .map(|k| Optics {
+                            od: ws.tau[k],
+                            ssa: ws.ssa[k],
+                            asym: ws.asym[k],
+                        })
+                        .collect::<Vec<_>>(),
+                );
+                cl.push(cloud_optics(i, false));
+            }
+            let f = tripleclouds::shortwave(
+                &gas,
+                &cl,
+                &incoming,
+                col.cos_zenith,
+                &vec![col.surface.albedo_direct; ng],
+                &vec![col.surface.albedo_diffuse; ng],
+                &geometry,
+                &settings,
+            );
+            out.sw_up.copy_from_slice(&f.up);
+            out.sw_down.copy_from_slice(&f.dn);
+            out.sw_down_direct.copy_from_slice(&f.dn_direct);
+        }
+        heating_rates(col, out);
+    }
+}
+
+fn heating_rates(col: &Column, out: &mut ColumnOutput) {
+    let nk = col.t_layer.len();
+    for k in 0..nk {
+        let dp = col.p_half[k + 1] - col.p_half[k];
+        let c = col.gravity / (col.cp[k] * dp);
+        let net_sw_top = out.sw_up[k] - out.sw_down[k];
+        let net_sw_bot = out.sw_up[k + 1] - out.sw_down[k + 1];
+        let net_lw_top = out.lw_up[k] - out.lw_down[k];
+        let net_lw_bot = out.lw_up[k + 1] - out.lw_down[k + 1];
+        out.dtdt_sw[k] = c * (net_sw_bot - net_sw_top);
+        out.dtdt_lw[k] = c * (net_lw_bot - net_lw_top);
+    }
+    out.surface_sw_absorbed = out.sw_down[nk] - out.sw_up[nk];
+    out.surface_lw_down = out.lw_down[nk];
 }
 
 /// Half-level temperatures: given, or interpolated linearly in ln p between

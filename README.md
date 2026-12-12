@@ -189,6 +189,16 @@ angles, reflected sunlight agrees to 0.35 W m⁻² rms and heating rates to
 0.1 K/day, including the 50 profiles it was not trained on. Model card
 `docs/models/ckd-gas-optics.md`.
 
+Clouds (`worldsim_radiation::{cloud_optics, tripleclouds}`,
+`ColumnRadiation::compute_all_sky`): ECMWF ecRad's cloud scheme, ported.
+Liquid droplets (Mie theory) and ice crystals (Baum 2014 habit mixture)
+are averaged onto the same 32 g-points, and the Tripleclouds solver
+handles partial cloud cover, cloud overlap with height
+(exponential–random) and patchy cloud water, with longwave scattering. A
+low stratocumulus deck reflects 209 W m⁻² more sunlight at μ₀ = 0.5, and
+cirrus cuts the outgoing longwave by 51 W m⁻²; thick cloud radiates as a
+black body. Model card `docs/models/cloud-optics.md`.
+
 Next: **M2b** rigid-body rotation (Euler's equations), and water follow-ups:
 an ice-aware (ρ, u) equilibrium for freezing flow cells.
 

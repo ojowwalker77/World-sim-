@@ -34,6 +34,7 @@
 pub mod afgl;
 pub mod ckd_model;
 pub mod ckdmip;
+pub mod cloud_optics;
 pub mod column;
 pub mod continua;
 pub mod continuum;
@@ -50,3 +51,4 @@ pub mod shortwave;
 pub mod solar;
 pub mod solar_spectrum;
 pub mod standard_atmosphere;
+pub mod tripleclouds;

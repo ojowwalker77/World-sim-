@@ -33,7 +33,8 @@
 
 use std::sync::OnceLock;
 
-use crate::column::{Column, LongwaveOptics, ShortwaveOptics};
+use crate::cloud_optics::{CloudOptics, ScatteringTable};
+use crate::column::{Column, LongwaveOptics, Optics, ShortwaveOptics};
 use crate::hitran::{isotopologues, molecule};
 
 /// Gases with their own concentration in [`MoleFractions`], in this order.
@@ -98,6 +99,13 @@ pub struct CkdModel {
     /// Rayleigh molar scattering coefficient per g point, m² mol⁻¹
     /// (shortwave).
     pub rayleigh: Vec<f64>,
+    /// Spectral intervals of the g-point definition, cm⁻¹ (lower, upper).
+    pub spectral_intervals: Vec<(f64, f64)>,
+    /// Fraction of each spectral interval in each g point, [g][interval].
+    pub gpoint_fraction: Vec<f64>,
+    /// Top-of-atmosphere solar flux per spectral interval, W m⁻²
+    /// (shortwave).
+    pub solar_spectral_irradiance: Vec<f64>,
     /// Band of each g point.
     pub band_number: Vec<usize>,
     /// Band edges, m⁻¹ (lower, upper).
@@ -142,6 +150,9 @@ impl CkdModel {
             planck: vec![],
             solar_irradiance: vec![],
             rayleigh: vec![],
+            spectral_intervals: vec![],
+            gpoint_fraction: vec![],
+            solar_spectral_irradiance: vec![],
             band_number: vec![],
             band_edges: vec![],
             gases: vec![],
@@ -212,6 +223,15 @@ impl CkdModel {
                     m.solar_irradiance = f.to_vec();
                 }
                 "rayleigh" => m.rayleigh = dims(1)?.1.to_vec(),
+                "spectral_intervals" => {
+                    let nw = v[0] as usize;
+                    if v.len() != 1 + 2 * nw {
+                        return Err(err("size does not match the dimensions"));
+                    }
+                    m.spectral_intervals = (0..nw).map(|i| (v[1 + i], v[1 + nw + i])).collect();
+                }
+                "gpoint_fraction" => m.gpoint_fraction = dims(2)?.1.to_vec(),
+                "solar_spectral_irradiance" => m.solar_spectral_irradiance = dims(1)?.1.to_vec(),
                 "band_number" => {
                     let (_, b) = dims(1)?;
                     m.band_number = b.iter().map(|&x| x as usize).collect();
@@ -266,6 +286,9 @@ impl CkdModel {
         if m.ng == 0 || m.np < 2 || m.nt < 2 || m.gases.is_empty() {
             return Err("incomplete model".into());
         }
+        if m.gpoint_fraction.len() != m.ng * m.spectral_intervals.len() {
+            return Err("g-point fractions do not match the spectral intervals".into());
+        }
         if !m.solar_irradiance.is_empty() && m.rayleigh.len() != m.ng {
             return Err("shortwave model without Rayleigh coefficients".into());
         }
@@ -315,6 +338,111 @@ impl CkdModel {
         for (k, t) in tau.iter_mut().enumerate() {
             *t = (p_half[k + 1] - p_half[k]) / (gravity * MOLAR_MASS_AIR) * self.rayleigh[g];
         }
+    }
+
+    /// Spectral interval containing `wavenumber` (cm⁻¹): 1-based as
+    /// ecRad's `find_wavenumber`, 0 outside the definition.
+    fn find_interval(&self, wavenumber: f64) -> usize {
+        let iv = &self.spectral_intervals;
+        let nw = iv.len();
+        if wavenumber < iv[0].0 || wavenumber > iv[nw - 1].1 {
+            return 0;
+        }
+        let mut i = 1;
+        while wavenumber > iv[i - 1].1 && i < nw {
+            i += 1;
+        }
+        i
+    }
+
+    /// Weights `[g][j]` (each row summing to 1) that average a spectral
+    /// property tabulated at the wavenumbers `wavenumber[j]` (cm⁻¹,
+    /// increasing) onto the g points: the property is taken as piecewise
+    /// linear between the tabulation points, integrated over each spectral
+    /// interval of the g-point definition, and the intervals weighted by
+    /// their fraction in the g point and by the solar flux (shortwave) or
+    /// the Planck function at 273.15 K (longwave). A port of ecRad's
+    /// `spectral_definition%calc_mapping` (per-g-point branch).
+    pub fn spectral_mapping(&self, wavenumber: &[f64]) -> Vec<Vec<f64>> {
+        let iv = &self.spectral_intervals;
+        let nw = iv.len();
+        let nj = wavenumber.len();
+        let width = |i: usize| iv[i - 1].1 - iv[i - 1].0;
+        let w1 = |i: usize| iv[i - 1].0;
+        let w2 = |i: usize| iv[i - 1].1;
+        let planck_weight: Vec<f64> = if self.is_shortwave() {
+            self.solar_spectral_irradiance.clone()
+        } else {
+            iv.iter()
+                .map(|&(a, b)| planck_wavenumber(0.5 * (a + b), 273.15))
+                .collect()
+        };
+        let mut mapping = vec![vec![0.0; nj]; self.ng];
+        let mut weight = vec![0.0; nw + 1]; // 1-based
+        for j in 0..nj {
+            weight.iter_mut().for_each(|w| *w = 0.0);
+            let wn1 = wavenumber[j];
+            let isd1 = self.find_interval(wn1);
+            if isd1 < 1 {
+                continue;
+            }
+            if j > 0 {
+                let wn0 = wavenumber[j - 1];
+                let isd0 = self.find_interval(wn0);
+                if isd0 == isd1 {
+                    weight[isd0] = 0.5 * (wn1 - wn0) / width(isd0);
+                } else {
+                    if isd0 >= 1 {
+                        weight[isd0] = 0.5 * (w2(isd0) - wn0).powi(2) / (width(isd0) * (wn1 - wn0));
+                    }
+                    weight[isd1] = 0.5 * (1.0 + (w1(isd1) - wn1) / (wn1 - wn0)) * (wn1 - w1(isd1))
+                        / width(isd1);
+                    for isd in isd0 + 1..isd1 {
+                        weight[isd] = 0.5 * (w1(isd) + w2(isd) - 2.0 * wn0) / (wn1 - wn0);
+                    }
+                }
+            } else {
+                for w in weight.iter_mut().take(isd1).skip(1) {
+                    *w = 1.0;
+                }
+                weight[isd1] = (wn1 - w1(isd1)) / width(isd1);
+            }
+            if j + 1 < nj {
+                let wn2 = wavenumber[j + 1];
+                let isd2 = self.find_interval(wn2);
+                if isd1 == isd2 {
+                    weight[isd1] += 0.5 * (wn2 - wn1) / width(isd1);
+                } else {
+                    // ecRad: isd2 = 0 beyond the definition is skipped here.
+                    if isd2 >= 1 && isd2 <= nw {
+                        weight[isd2] +=
+                            0.5 * (wn2 - w1(isd2)).powi(2) / (width(isd2) * (wn2 - wn1));
+                    }
+                    weight[isd1] += 0.5 * (1.0 + (wn2 - w2(isd1)) / (wn2 - wn1)) * (w2(isd1) - wn1)
+                        / width(isd1);
+                    // ecRad loops isd1+1..isd2-1, empty when isd2 = 0.
+                    for isd in isd1 + 1..isd2 {
+                        weight[isd] += 0.5 * (2.0 * wn2 - w1(isd) - w2(isd)) / (wn2 - wn1);
+                    }
+                }
+            } else {
+                for w in weight.iter_mut().skip(isd1 + 1) {
+                    *w = 1.0;
+                }
+                weight[isd1] = (w2(isd1) - wn1) / width(isd1);
+            }
+            for (g, row) in mapping.iter_mut().enumerate() {
+                let gf = &self.gpoint_fraction[g * nw..(g + 1) * nw];
+                row[j] = (1..=nw)
+                    .map(|i| weight[i] * planck_weight[i - 1] * gf[i - 1])
+                    .sum();
+            }
+        }
+        for row in &mut mapping {
+            let s: f64 = row.iter().sum();
+            row.iter_mut().for_each(|x| *x /= s);
+        }
+        mapping
     }
 
     /// Number of g points.
@@ -433,6 +561,12 @@ impl CkdModel {
     }
 }
 
+/// Planck spectral radiance per unit wavenumber at `wavenumber` (cm⁻¹)
+/// and `t` (K); only its spectral shape is used.
+fn planck_wavenumber(wavenumber: f64, t: f64) -> f64 {
+    crate::planck::radiance_wavenumber(100.0 * wavenumber, t)
+}
+
 /// Molar mass of water vapour with HITRAN's natural isotopic abundances,
 /// kg mol⁻¹ (Σ aᵢMᵢ / Σ aᵢ over the vendored isotopologues; 18.0153 g mol⁻¹).
 pub fn molar_mass_h2o() -> f64 {
@@ -448,6 +582,51 @@ pub fn molar_mass_h2o() -> f64 {
         }
         am / a
     })
+}
+
+/// Liquid and ice cloud optics on the g points of a vendored model (ecRad
+/// defaults: Mie droplets and the Baum ice habit mixture, thick averaging).
+fn cloud_optics_of(model: &'static CkdModel) -> &'static (CloudOptics, CloudOptics) {
+    static LW: OnceLock<(CloudOptics, CloudOptics)> = OnceLock::new();
+    static SW: OnceLock<(CloudOptics, CloudOptics)> = OnceLock::new();
+    let cell = if std::ptr::eq(model, CkdModel::lw_climate()) {
+        &LW
+    } else if std::ptr::eq(model, CkdModel::sw_climate()) {
+        &SW
+    } else {
+        panic!("cloud optics are set up for the vendored ecCKD models only");
+    };
+    cell.get_or_init(|| {
+        (
+            CloudOptics::new(ScatteringTable::mie_droplet(), model, true),
+            CloudOptics::new(ScatteringTable::baum_ice(), model, true),
+        )
+    })
+}
+
+/// In-cloud optics of liquid and ice at g point `i`, combined and
+/// delta-Eddington scaled (ecRad `general_cloud_optics`).
+fn cloud_point(model: &'static CkdModel, i: usize, liquid: (f64, f64), ice: (f64, f64)) -> Optics {
+    let (l, c) = cloud_optics_of(model);
+    let (mut od, mut scat, mut scat_g) = (0.0, 0.0, 0.0);
+    for (opt, (wp, re)) in [(l, liquid), (c, ice)] {
+        if wp > 0.0 {
+            let (t, w, g) = opt.properties(i, wp, re);
+            od += t;
+            scat += t * w;
+            scat_g += t * w * g;
+        }
+    }
+    let g = if scat > 0.0 { scat_g / scat } else { 0.0 };
+    let f = g * g;
+    let od = od - scat * f;
+    let scat = scat * (1.0 - f);
+    let g = g / (1.0 + g);
+    Optics {
+        od,
+        ssa: if od > 0.0 { scat / od } else { 0.0 },
+        asym: g,
+    }
 }
 
 /// [`CkdModel`] as the longwave optics of [`crate::column`]: water vapour
@@ -498,6 +677,10 @@ impl LongwaveOptics for CkdLongwave {
         }
         m.planck_flux(col.t_surface, &mut f);
         f[i] / pi
+    }
+
+    fn cloud(&self, i: usize, liquid: (f64, f64), ice: (f64, f64)) -> Option<Optics> {
+        Some(cloud_point(self.model, i, liquid, ice))
     }
 }
 
@@ -562,6 +745,10 @@ impl ShortwaveOptics for CkdShortwave {
             asym[k] = 0.0;
         }
         m.solar_irradiance[i] / m.solar_irradiance.iter().sum::<f64>()
+    }
+
+    fn cloud(&self, i: usize, liquid: (f64, f64), ice: (f64, f64)) -> Option<Optics> {
+        Some(cloud_point(self.model, i, liquid, ice))
     }
 }
 
