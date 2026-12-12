@@ -34,6 +34,7 @@
 pub mod afgl;
 pub mod ckd_model;
 pub mod ckdmip;
+pub mod cloud_optics;
 pub mod column;
 pub mod continua;
 pub mod continuum;

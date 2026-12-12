@@ -16,6 +16,9 @@ Layout (all on whitespace-separated lines, numbers as in the file):
   planck NT NG v...               Planck flux per g point, W m-2, [NT][NG] (longwave)
   solar_irradiance NG v...        TOA solar flux per g point, W m-2 (shortwave)
   rayleigh NG v...                Rayleigh molar scattering coeff, m2 mol-1 (shortwave)
+  spectral_intervals NW w1... w2...  spectral intervals of the g-point definition, cm-1
+  gpoint_fraction NG NW v...      fraction of each interval in each g point, [NG][NW]
+  solar_spectral_irradiance NW v...  TOA solar flux per interval, W m-2 (shortwave)
   band_number NG b...             band of each g point (0-based)
   band_edges NB w1... w2...       band edges, cm-1
   gas NAME CODE                   concentration dependence code 0-3
@@ -55,6 +58,13 @@ def main(src, out):
             f.write(f"solar_irradiance {si.size} {fmt(si)}\n")
             r = d["rayleigh_molar_scattering_coeff"][:]
             f.write(f"rayleigh {r.size} {fmt(r)}\n")
+        w1, w2 = d["wavenumber1"][:], d["wavenumber2"][:]
+        f.write(f"spectral_intervals {w1.size} {fmt(w1)} {fmt(w2)}\n")
+        gf = d["gpoint_fraction"][:]
+        f.write(f"gpoint_fraction {gf.shape[0]} {gf.shape[1]} {fmt(gf)}\n")
+        if "solar_spectral_irradiance" in d.variables:
+            ssi = d["solar_spectral_irradiance"][:]
+            f.write(f"solar_spectral_irradiance {ssi.size} {fmt(ssi)}\n")
         bn = d["band_number"][:]
         f.write(f"band_number {bn.size} {fmt(bn)}\n")
         w1, w2 = d["wavenumber1_band"][:], d["wavenumber2_band"][:]
