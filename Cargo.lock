@@ -353,6 +353,7 @@ dependencies = [
 name = "worldsim-coupling"
 version = "0.1.0"
 dependencies = [
+ "rayon",
  "worldsim-chemistry",
  "worldsim-constants",
  "worldsim-fluids",

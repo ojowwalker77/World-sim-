@@ -25,6 +25,7 @@
 //! `docs/models/surface-energy-balance.md`.
 
 use crate::snow::AirState;
+use rayon::prelude::*;
 use worldsim_chemistry::transport::MixtureAveraged;
 use worldsim_chemistry::Mechanism;
 use worldsim_constants::exact;
@@ -185,32 +186,42 @@ impl PlanetSurface {
     ) -> Result<Vec<[f64; 2]>, SurfaceError> {
         assert_eq!(exchange.len(), self.tiles.len());
         assert_eq!(air.len(), self.tiles.len());
-        let mut corrections = Vec::with_capacity(self.tiles.len());
-        for (i, (tile, x)) in self.tiles.iter_mut().zip(exchange).enumerate() {
-            let f = SurfaceForcing {
-                pressure: ps[i],
-                shortwave_down: x.sw_down,
-                longwave_down: x.lw_down,
-                sensible: x.sensible_heat,
-                evaporation: x.evaporation,
-                dsensible_dts: x.dsensible_dtskin,
-                devaporation_dqs: x.devaporation_dqsurface,
-                rain: x.rain,
-                snow: x.snow,
-                air_temperature: air[i].temperature,
-                wind_speed: air[i].wind_speed,
-            };
-            let mut out = match tile {
-                SurfaceTile::Land { column, .. } => column.step(dt, &f)?,
-                SurfaceTile::Ocean { slab, .. } => slab.step(dt, &f)?,
-            };
-            // The atmosphere radiated with the skin it was shown; the
-            // surface emitted from its new skin. The difference goes to the
-            // atmosphere with the sensible-heat correction, so the energy
-            // that crossed the interface is the same on both sides.
-            out.correction[0] += out.longwave_up - x.lw_up;
-            corrections.push(out.correction);
-            self.last[i] = Some(out);
+        // Tiles are independent: step them in parallel.
+        let outs: Vec<Exchange> = self
+            .tiles
+            .par_iter_mut()
+            .zip(exchange.par_iter())
+            .enumerate()
+            .map(|(i, (tile, x))| {
+                let f = SurfaceForcing {
+                    pressure: ps[i],
+                    shortwave_down: x.sw_down,
+                    longwave_down: x.lw_down,
+                    sensible: x.sensible_heat,
+                    evaporation: x.evaporation,
+                    dsensible_dts: x.dsensible_dtskin,
+                    devaporation_dqs: x.devaporation_dqsurface,
+                    rain: x.rain,
+                    snow: x.snow,
+                    air_temperature: air[i].temperature,
+                    wind_speed: air[i].wind_speed,
+                };
+                let mut out = match tile {
+                    SurfaceTile::Land { column, .. } => column.step(dt, &f)?,
+                    SurfaceTile::Ocean { slab, .. } => slab.step(dt, &f)?,
+                };
+                // The atmosphere radiated with the skin it was shown; the
+                // surface emitted from its new skin. The difference goes to
+                // the atmosphere with the sensible-heat correction, so the
+                // energy that crossed the interface is the same on both
+                // sides.
+                out.correction[0] += out.longwave_up - x.lw_up;
+                Ok(out)
+            })
+            .collect::<Result<_, SurfaceError>>()?;
+        let corrections = outs.iter().map(|o| o.correction).collect();
+        for (last, out) in self.last.iter_mut().zip(outs) {
+            *last = Some(out);
         }
         Ok(corrections)
     }

@@ -45,7 +45,7 @@
 
 use worldsim_constants::{exact, typed};
 use worldsim_thermo::sea_ice::bulk_enthalpy_si;
-use worldsim_thermo::seawater::{freezing_temperature_si, gibbs_si, STANDARD_PRESSURE};
+use worldsim_thermo::seawater::{freezing_temperature_si, water_part_si, STANDARD_PRESSURE};
 use worldsim_units::si::acceleration::meter_per_second_squared;
 
 use crate::enthalpy_column::{self, cell_state, BottomFlux};
@@ -295,7 +295,7 @@ struct LayerState {
 }
 
 fn water_density(t: f64) -> f64 {
-    1.0 / gibbs_si(0.0, t, P0).g_p
+    1.0 / water_part_si(t, P0).g_p
 }
 
 fn melting_point() -> Result<f64, SurfaceError> {
@@ -439,7 +439,12 @@ impl SnowPack {
         })
     }
 
-    /// Adds `mass` kg m⁻² of new snow at `t` K and density `rho`.
+    /// Adds `mass` kg m⁻² of new snow at `t` K and density `rho`. It joins
+    /// the top layer while that is lighter than the target, or when it is
+    /// itself lighter than the hundredth of the target below which
+    /// the pack's tidying merges layers (a layer of a few 10⁻⁴⁰ kg m⁻²
+    /// would carry no meaningful temperature); otherwise it starts a new
+    /// layer.
     pub fn add_snowfall(&mut self, mass: f64, t: f64, rho: f64) -> Result<f64, SurfaceError> {
         if mass <= 0.0 {
             return Ok(0.0);
@@ -453,7 +458,7 @@ impl SnowPack {
             d_opt: FRESH_OPTICAL_DIAMETER,
         };
         match self.layers.first_mut() {
-            Some(top) if top.mass < self.layer_mass => {
+            Some(top) if top.mass < self.layer_mass || mass < 0.01 * self.layer_mass => {
                 top.d_opt = (top.mass * top.d_opt + mass * new.d_opt) / (top.mass + mass);
                 top.mass += mass;
                 top.enthalpy += enthalpy;

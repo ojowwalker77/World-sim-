@@ -398,3 +398,22 @@ fn regressions_at_reference_points() {
         50.0
     );
 }
+
+#[test]
+fn a_vanishing_snowfall_joins_a_full_top_layer() {
+    // Found by the first Earth run: 10⁻⁴⁶ kg m⁻² s⁻¹ of snow on a pack
+    // whose top layer was full made a new layer of ~10⁻⁴² kg m⁻² with no
+    // finite temperature. It must join the top layer instead, with its
+    // mass and enthalpy.
+    let mut s = SnowPack::uniform(100.0, 10, 300.0, 1e-4, |_| 260.0).unwrap();
+    let (m0, h0, n0) = (s.mass(), s.enthalpy(), s.temperatures().unwrap().len());
+    let h = s.add_snowfall(3600.0 * 1.3e-46, 250.0, 100.0).unwrap();
+    let t = s.temperatures().unwrap();
+    assert_eq!(t.len(), n0);
+    assert!(t.iter().all(|x| x.is_finite()));
+    assert_eq!(s.mass(), m0 + 3600.0 * 1.3e-46);
+    assert_eq!(s.enthalpy(), h0 + h);
+    // A fall of a tenth of the target still starts a layer of its own.
+    s.add_snowfall(1.0, 250.0, 100.0).unwrap();
+    assert_eq!(s.temperatures().unwrap().len(), n0 + 1);
+}

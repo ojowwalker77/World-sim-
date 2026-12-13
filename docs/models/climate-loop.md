@@ -56,6 +56,37 @@ atmosphere side to its own numerical residual (time splitting), and the
 exchange term — the energy the air and the surface book differently
 because they hold water in different reference states — is reported.
 
+## Present-day Earth
+`worldsim_coupling::earth` sets up the first run of the planet as it is
+today; `examples/earth_climate.rs` runs it and writes daily global
+diagnostics and final zonal means.
+
+Inputs and their sources:
+
+| Input | Value | Source |
+| --- | --- | --- |
+| Land and ice sheets | 1° land and glaciated fractions, averaged over each model cell; a column is land where its land fraction ≥ ½, an ice sheet where the glaciated fraction is at least half its land | Natural Earth 1:110m `ne_110m_land` and `ne_110m_glaciated_areas` (public domain; raw.githubusercontent.com/nvkelso/natural-earth-vector, SHA-256 in `data/land_fraction_1deg.txt`), rasterised by `tools/coupling/gen_land_fraction.py` (20 × 20 sub-points per 1° cell). Global land 28.9 %, glaciated 2.7 %. |
+| CO₂, CH₄, N₂O | 397.5 ppm, 1831 ppb, 327.0 ppb | RFMIP-IRF experiment 0, "present day" (Pincus, Forster & Stevens 2016, GMD 9, 3447), the file the radiation crate vendors |
+| O₃ | zonal mean in 10° bands, linear in latitude and ln p | the 100 RFMIP present-day profiles, weighted by their RFMIP site weights (`tools/coupling/gen_ozone.py`). Columns 255–400 DU (tropics ~260, northern high latitudes ~350–400) |
+| Gas optics | ecCKD long-wave and short-wave, clear sky | radiation crate (`radiation.md` card) |
+| Snow-free land albedo | 0.265 | CLM5 Technical Note, Table "Dry and saturated soil albedos": colour class 10, mean of dry and saturated, visible and near-infrared weighted equally (no vegetation yet) |
+| Land roughness | bare soil z₀ₘ = 0.00085 m, glacier 0.0023 m; z₀ₕ = z₀q = z₀ₘ | CLM5 Technical Note §5 (Meier et al. 2022) for z₀ₘ; CLM5 makes z₀ₕ, z₀q depend on u* (its eq. 5.82), which the fixed-length interface cannot express |
+| Soil | loam (40 % sand, 20 % clay), 2 m of ground in 8 cells, head −1 m | as the climate-loop test; no soil map yet |
+| Ice sheets | 1000 kg m⁻² of fresh snow (Crocus fresh density and optical diameter) on frozen ground | a stand-in: there is no ice-sheet model and no orography yet |
+| Ocean | 50 m slab, S_A = 35 g kg⁻¹, no ocean heat transport | — |
+| Start | sea and land skin at the aqua-planet control SST, 27 °C (1 − sin²(3φ/2)) within 60°, 0 °C poleward (Zappa, Lucarini & Navarra 2011, arXiv:1110.2522 §2); air at rest, T = (300 − 40 sin²φ) σ^0.19 K, 80 % relative humidity below σ = 0.3; 20 March 2000 | idealised start, so the first days are spin-up |
+
+Pre-registered checks (written before the first full run):
+
+| Check | Reference | Tolerance |
+| --- | --- | --- |
+| Water | W constant | \|ΔW\| < 1e-9 of the atmosphere's vapour, every day |
+| Surface energy | r_s | < 1e-6 W m⁻² global, every day |
+| Atmosphere energy | r_a | \|r_a\| < 1 W m⁻² daily mean |
+| Exchange term | reported | \|exchange\| < 5 W m⁻² daily mean |
+| Stability | every skin temperature | 180–340 K |
+| Clear-sky top of atmosphere, mean of the last 10 days of a run of at least 20 days | CERES EBAF Ed4.0: clear-sky OLR 268 W m⁻², clear-sky absorbed solar 287 W m⁻² (Wild et al. 2019, Clim. Dyn. 52, doi:10.1007/s00382-018-4413-y, quoting CERES) | each within ±15 W m⁻² (the surface albedo has no vegetation and the slab has not reached equilibrium; a looser match would point at the radiation or the surface) |
+
 ## Numerical method
 Sequential coupling, first order in time (the surface answers the
 atmosphere's step; its correction is applied one step late, which keeps

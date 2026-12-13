@@ -79,6 +79,7 @@ pub mod budget;
 pub mod climate;
 pub mod conduction;
 pub mod conduction2d;
+pub mod earth;
 mod enthalpy_column;
 pub mod flame;
 pub mod fluid_solid;

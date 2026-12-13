@@ -697,7 +697,10 @@ impl LandColumn {
                     (r, dr)
                 };
                 ts = solve_decreasing(balance, ts, 0.0)?;
-                if ts == ta {
+                // Converged once the re-linearisation moves the skin by
+                // less than 10 nK: G's linearisation error is then
+                // ½ G'' (10⁻⁸ K)², far below round-off of the balance.
+                if (ts - ta).abs() <= 1e-8 {
                     break;
                 }
             }

@@ -165,7 +165,11 @@ Coupling within the step: the water half of the ground step needs E,
 which needs T_s, which needs G after the water half. They are iterated to
 a fixed point (|ΔT_s| ≤ 10⁻¹⁰ K, at most 8 passes); any remaining gap
 between the skin's E and the one the water half used goes to sensible
-heat, as above. Under snow, the pack's runoff (less the evaporation it
+heat, as above. Within a pass the skin balance is solved by Newton with
+G re-linearised (±1 mK centred difference) about each iterate until the
+skin moves less than 10⁻⁸ K (an exact-equality stop made most passes run
+all 12 re-linearisations, 8× the cost, for no change in the result
+beyond round-off). Under snow, the pack's runoff (less the evaporation it
 could not supply) and the interface temperature are iterated the same way
 (secant on the water, at most 40 passes, to 10⁻¹³ kg m⁻²; G is
 re-linearised about each iterate with a ±1 mK centred difference, since
