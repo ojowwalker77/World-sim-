@@ -5,7 +5,8 @@ use std::f64::consts::PI;
 
 use worldsim_coupling::atmosphere_surface::SurfaceTile;
 use worldsim_coupling::earth::{
-    ape_control_sst, present_day_surface, surface_fractions, PresentDayGases, SurfaceSetup,
+    ape_control_sst, land_fraction_at, present_day_surface, surface_fractions, PresentDayGases,
+    SurfaceSetup,
 };
 use worldsim_fluids::sphere::SphericalHarmonics;
 
@@ -83,4 +84,13 @@ fn the_present_day_surface_puts_land_where_the_map_has_it() {
     assert!(snowy > 0);
     assert_eq!(ape_control_sst(0.0), 300.15);
     assert_eq!(ape_control_sst(1.2), 273.15);
+}
+
+#[test]
+fn point_lookups_find_land_and_sea() {
+    let at = |lat: f64, lon: f64| land_fraction_at(lat.to_radians(), lon.to_radians());
+    assert_eq!(at(23.5, 10.5), 1.0); // Sahara
+    assert_eq!(at(0.5, -150.5), 0.0); // central Pacific
+    assert_eq!(at(-80.5, 60.5), 1.0); // East Antarctica
+    assert_eq!(at(47.5, 360.0 + 2.5), 1.0); // France, longitude past 360°
 }

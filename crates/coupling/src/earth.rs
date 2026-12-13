@@ -66,6 +66,13 @@ fn fractions() -> &'static Fractions {
     })
 }
 
+/// Land fraction of the 1° cell holding the point (`lat`, `lon`, rad).
+pub fn land_fraction_at(lat: f64, lon: f64) -> f64 {
+    let r = ((lat.to_degrees() + 90.0).floor() as isize).clamp(0, 179) as usize;
+    let c = ((lon.to_degrees() + 180.0).rem_euclid(360.0).floor() as usize).min(359);
+    fractions().land[r * 360 + c]
+}
+
 /// Land and glaciated fractions of every model column (latitude-major,
 /// the grid order of `t`): the area-weighted mean of the 1° cells whose
 /// centres fall in the column's cell. Cell edges lie halfway (in

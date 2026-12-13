@@ -15,8 +15,11 @@ use std::time::Instant;
 use worldsim_coupling::atmosphere_surface::SurfaceTile;
 use worldsim_coupling::climate::Climate;
 use worldsim_coupling::earth::{
-    ape_control_sst, present_day_surface, surface_fractions, PresentDayGases, SurfaceSetup,
+    ape_control_sst, land_fraction_at, present_day_surface, surface_fractions, PresentDayGases,
+    SurfaceSetup,
 };
+use worldsim_coupling::surface::latent_heat;
+use worldsim_fluids::cloud_cover::XuRandall;
 use worldsim_fluids::earth;
 use worldsim_fluids::primitive::PrimitiveEquations;
 use worldsim_fluids::radiative_heating::RadiativeHeating;
@@ -56,6 +59,18 @@ fn main() {
         |lat: f64, _| ape_control_sst(lat),
     )
     .with_gases(co2, ch4, n2o, move |p, lat| o3.ozone(p, lat));
+    // Clouds (Xu–Randall cover, IFS effective radii, Tripleclouds) unless
+    // EARTH_CLEAR_SKY is set; continental or maritime droplets from the
+    // land map.
+    let radiation = if std::env::var_os("EARTH_CLEAR_SKY").is_some() {
+        radiation
+    } else {
+        radiation.with_clouds(
+            XuRandall::default(),
+            Some(Box::new(land_fraction_at)),
+            None,
+        )
+    };
 
     let half = PrimitiveEquations::uniform_levels(levels);
     let mut m = earth::atmosphere(trunc, &half).with_forcing(radiation);
@@ -94,18 +109,38 @@ fn main() {
     let w0 = c.water_budget();
     let tiles0 = c.surface.water();
     let mut csv = String::from(
-        "day,t_skin_global_K,t_skin_land_K,t_skin_ocean_K,t_skin_min_K,t_skin_max_K,precip_mm_d,evap_mm_d,olr_W_m2,asr_W_m2,net_toa_W_m2,sfc_net_rad_W_m2,sensible_W_m2,sea_ice_nh_1e6km2,sea_ice_sh_1e6km2,snow_land_kg_m2,r_atmos_W_m2,r_surface_W_m2,exchange_W_m2,planet_W_m2,water_rel,wall_s\n",
+        "day,t_skin_global_K,t_skin_land_K,t_skin_ocean_K,t_skin_min_K,t_skin_max_K,precip_mm_d,evap_mm_d,olr_W_m2,asr_W_m2,net_toa_W_m2,sfc_net_rad_W_m2,sensible_W_m2,sea_ice_nh_1e6km2,sea_ice_sh_1e6km2,snow_land_kg_m2,r_atmos_W_m2,r_surface_W_m2,exchange_W_m2,exchange_less_Lv_P_minus_E_W_m2,planet_W_m2,water_rel,wall_s\n",
     );
+    let lv = latent_heat(273.16);
     let steps_per_day = (86_400.0 / dt).round() as usize;
     let nlon = c.atmosphere.transform().nlon();
     let mus = c.atmosphere.transform().sin_latitudes().to_vec();
     let mut e_prev = c.energy_budget();
     let start = Instant::now();
     let n_days = days.round() as usize;
+    // The air of every column before the latest step, to report the
+    // column if a step fails.
+    type Snapshot = Vec<(f64, [Vec<f64>; 6])>;
+    let snap = |c: &Climate| -> Snapshot {
+        c.atmosphere.map_columns(|col| {
+            (
+                col.ps,
+                [
+                    col.t.to_vec(),
+                    col.q.to_vec(),
+                    col.cloud_water.to_vec(),
+                    col.cloud_ice.to_vec(),
+                    col.u.to_vec(),
+                    col.v.to_vec(),
+                ],
+            )
+        })
+    };
+    let mut before = snap(&c);
     for day in 1..=n_days {
         let mut acc = [0.0; 6];
         let (mut tmin, mut tmax) = (f64::MAX, f64::MIN);
-        c.advance(86_400.0, dt, |c| {
+        let result = c.advance(86_400.0, dt, |c| {
             let x = c.atmosphere.surface_exchange();
             let f = |g: &dyn Fn(&worldsim_fluids::primitive::SurfaceExchange) -> f64| {
                 c.integrate(&x.iter().map(g).collect::<Vec<_>>()) / area
@@ -137,8 +172,31 @@ fn main() {
                     start.elapsed().as_secs_f64()
                 );
             }
-        })
-        .unwrap();
+            before = snap(c);
+        });
+        if let Err(err) = result {
+            eprintln!("step {} failed: {err:?}", c.steps() + 1);
+            for (i, x) in c.atmosphere.surface_exchange().iter().enumerate() {
+                let bad = [
+                    x.rain,
+                    x.snow,
+                    x.evaporation,
+                    x.sensible_heat,
+                    x.sw_down,
+                    x.lw_down,
+                ];
+                if bad.iter().any(|v| !v.is_finite()) {
+                    let (ps, f) = &before[i];
+                    eprintln!(
+                        "column {i} (lat {:.2}°, lon {:.2}°): exchange {x:?}\nair before the step: ps {ps:?}\nT {:?}\nq {:?}\nq_c {:?}\nq_i {:?}\nu {:?}\nv {:?}",
+                        mus[i / nlon].asin().to_degrees(),
+                        c.atmosphere.transform().longitude(i % nlon).to_degrees(),
+                        f[0], f[1], f[2], f[3], f[4], f[5]
+                    );
+                }
+            }
+            std::process::exit(1);
+        }
         let n = steps_per_day as f64;
         let ts: Vec<f64> = c
             .surface
@@ -185,7 +243,7 @@ fn main() {
             + (w1.pending - w0.pending)
             - (w1.truncation - w0.truncation);
         let line = format!(
-            "{day},{t_global:.3},{t_land:.3},{t_ocean:.3},{tmin:.2},{tmax:.2},{:.4},{:.4},{:.3},{:.3},{:.3},{:.3},{:.3},{:.4},{:.4},{:.3},{:.4},{:.3e},{:.4},{:.4},{:.3e},{:.0}",
+            "{day},{t_global:.3},{t_land:.3},{t_ocean:.3},{tmin:.2},{tmax:.2},{:.4},{:.4},{:.3},{:.3},{:.3},{:.3},{:.3},{:.4},{:.4},{:.3},{:.4},{:.3e},{:.4},{:.4},{:.4},{:.3e},{:.0}",
             acc[0] / n * 86_400.0,
             acc[1] / n * 86_400.0,
             acc[2] / n,
@@ -199,6 +257,9 @@ fn main() {
             per(e.atmosphere_residual(), e_prev.atmosphere_residual()),
             per(e.surface_residual(), e_prev.surface_residual()),
             per(e.exchange(), e_prev.exchange()),
+            // The air holds vapour without its latent heat, so a day that
+            // rains out more than it evaporates shows L_v (P − E) here.
+            per(e.exchange(), e_prev.exchange()) - lv * (acc[0] - acc[1]) / n,
             per(e.planet_residual(), e_prev.planet_residual()),
             imbalance / w1.vapour,
             start.elapsed().as_secs_f64()
@@ -233,4 +294,18 @@ fn main() {
         );
     }
     std::fs::write(format!("{out}/zonal.csv"), z).unwrap();
+
+    // Zonal-mean temperature and humidity per level at the end.
+    let sigma = c.atmosphere.full_levels();
+    let mut p = String::from("sigma,lat_deg,t_K,q_kg_kg\n");
+    for (k, s) in sigma.iter().enumerate() {
+        let l = c.atmosphere.level(k);
+        for (j, &mu) in mus.iter().enumerate() {
+            let r = j * nlon..(j + 1) * nlon;
+            let t: f64 = l.temperature[r.clone()].iter().sum::<f64>() / nlon as f64;
+            let q: f64 = l.humidity[r].iter().sum::<f64>() / nlon as f64;
+            let _ = writeln!(p, "{s:.4},{:.3},{t:.3},{q:.4e}", mu.asin().to_degrees());
+        }
+    }
+    std::fs::write(format!("{out}/profiles.csv"), p).unwrap();
 }
