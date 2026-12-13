@@ -202,7 +202,9 @@ pub(crate) fn increasing_root(f: impl Fn(f64) -> f64, x0: f64) -> f64 {
         } else {
             0.5 * (lo + hi)
         };
-        if (next - x).abs() < 1e-12 * x || hi - lo < 1e-12 * x {
+        // Converged when a Newton step is at round-off, or the bracket has
+        // collapsed (a jump across zero).
+        if (next - x).abs() <= 1e-14 * x || hi - lo <= 4.0 * f64::EPSILON * x {
             return next;
         }
         x = next;
