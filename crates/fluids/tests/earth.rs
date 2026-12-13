@@ -171,10 +171,18 @@ fn earth_atmosphere_energy_budget_closes_with_its_reported_terms() {
         })
         .collect();
     let a2 = earth::MEAN_RADIUS * earth::MEAN_RADIUS;
+    let a2_ = a2;
     let global = |m: &PrimitiveEquations, f: &[f64]| m.transform().integrate(f) * a2;
     let (_, e0) = m.mass_and_energy();
     let dt = 3600.0;
     let (mut radiation, mut turbulent, mut gross) = (0.0, 0.0, 0.0);
+    // The same budget in the water reference shared with the surface
+    // (liquid at the triple point): E_R = E + ∫ water_reference_energy.
+    let er = |m: &PrimitiveEquations| {
+        m.mass_and_energy().1 + m.transform().integrate(&m.water_reference_energy()) * a2_
+    };
+    let er0 = er(&m);
+    let (mut sources_r, mut gross_r) = (0.0, 0.0);
     for _ in 0..12 {
         m.set_surface(surface.clone());
         // A correction of 2 W m⁻² and 1e-6 kg m⁻² s⁻¹ everywhere.
@@ -193,6 +201,16 @@ fn earth_atmosphere_energy_budget_closes_with_its_reported_terms() {
         radiation += r;
         turbulent += h;
         gross += r.abs() + h.abs();
+        let f = |g: &dyn Fn(&worldsim_fluids::primitive::SurfaceExchange) -> f64| {
+            let v: Vec<f64> = x.iter().map(g).collect();
+            dt * global(&m, &v)
+        };
+        let sensible = f(&|e| e.sensible_heating);
+        let evap = f(&|e| e.evaporation_enthalpy);
+        let precip = f(&|e| e.precipitation_enthalpy);
+        let mass = f(&|e| e.water_mass_energy);
+        sources_r += r + sensible + evap - precip + mass;
+        gross_r += r.abs() + sensible.abs() + evap.abs() + precip.abs() + mass.abs();
     }
     let latent = global(&m, m.latent_energy());
     let correction = global(&m, m.correction_energy());
@@ -212,4 +230,111 @@ fn earth_atmosphere_energy_budget_closes_with_its_reported_terms() {
     assert!(per_area > 2.0 && per_area < 2.3, "{per_area}");
     assert!((latent - latent_total).abs() < 1e-9 * latent.abs());
     assert!(resid.abs() < 2e-3, "{resid}");
+    // Water reference: ΔE_R = radiation + sensible heat + enthalpy of the
+    // vapour evaporated − enthalpy of precipitation + dry-air term (+ the
+    // truncation defect). Pre-registered: its residual within 1e-4 of the
+    // gross exchange of the E residual above (the water terms add no error
+    // beyond the dynamics' own).
+    let resid_r = (er(&m) - er0 - sources_r - defect) / gross_r;
+    eprintln!(
+        "water reference budget: ΔE_R {:.4e}, sources {sources_r:.4e} J, residual {resid_r:.2e} of gross ({gross_r:.3e})",
+        er(&m) - er0
+    );
+    assert!(
+        (resid_r * gross_r - resid * gross).abs() < 1e-4 * gross_r,
+        "{resid_r} {resid}"
+    );
+}
+
+#[test]
+fn water_enthalpies_match_iapws() {
+    // Liquid (TEOS-10) against IAPWS-95 at 101 325 Pa (CoolProp 7.x, 'H',
+    // reference u = s = 0 at the liquid triple point); vapour h_l + L_v
+    // against saturated IAPWS-95 vapour. Pre-registered: 0.1 kJ/kg liquid,
+    // 1 kJ/kg vapour; latent heat of fusion at 273.15 K from IAPWS-06 ice
+    // 333.4 ± 0.5 kJ/kg.
+    use worldsim_fluids::primitive::Moisture;
+    use worldsim_fluids::water_enthalpy;
+    let liquid = [
+        (280.0, 28_895.405_9),
+        (300.0, 112_654.900),
+        (310.0, 154_451.466),
+    ];
+    let vapour = [
+        (273.16, 2_500_915.19),
+        (280.0, 2_513_448.42),
+        (300.0, 2_549_854.10),
+    ];
+    for (t, h) in liquid {
+        let ours = water_enthalpy::liquid(t);
+        eprintln!("liquid {t} K: {ours:.1} vs {h:.1} J/kg");
+        assert!((ours - h).abs() < 100.0);
+    }
+    for (t, h) in vapour {
+        let ours = water_enthalpy::vapour(t, Moisture::water_vapour().cp_vapour);
+        eprintln!("vapour {t} K: {ours:.1} vs {h:.1} J/kg");
+        assert!((ours - h).abs() < 1000.0);
+    }
+    let lf = water_enthalpy::liquid(273.15) - water_enthalpy::ice(273.15);
+    eprintln!("L_f(273.15 K) = {lf:.1} J/kg");
+    assert!((lf - 333_400.0).abs() < 500.0);
+}
+
+#[test]
+fn saturation_adjustment_reports_its_precipitation_enthalpy() {
+    // Vapour only (no cloud microphysics), on the grid-point transport
+    // (with spectral q, E_R also sees the spectral water drift times
+    // h_v − c_p,v T ≈ 2 MJ/kg): condensate rains out at once.
+    // Over 6 h at T10 L8 from 95 % relative humidity, the energy in the
+    // water reference, E_R = E + water_reference_energy, changes by
+    // −precipitation_enthalpy + water_mass_energy plus the dynamics'
+    // own error. Pre-registered: the E_R residual differs from the E
+    // residual (ΔE − latent energy) by less than 1e-6 of the latent energy.
+    use worldsim_fluids::primitive::Moisture;
+    let half = PrimitiveEquations::uniform_levels(8);
+    let mut m = PrimitiveEquations::new(10, earth::planet(), earth::dry_air(), &half)
+        .with_moisture(Moisture::water_vapour())
+        .with_grid_point_water();
+    let t = |lat: f64, s: f64| (300.0 - 40.0 * lat.sin().powi(2)) * s.powf(0.19);
+    m.initialize(|_, _| [1.0e5, 0.0], |_, lat, s| [0.0, 0.0, t(lat, s)]);
+    m.initialize_humidity(|_, lat, s| {
+        let tt = t(lat, s);
+        0.95 * humid_air::saturation_specific_humidity_si(tt, s * 1.0e5, tt < 273.16)
+    });
+    let a2 = earth::MEAN_RADIUS * earth::MEAN_RADIUS;
+    let er = |m: &PrimitiveEquations| {
+        m.mass_and_energy().1 + m.transform().integrate(&m.water_reference_energy()) * a2
+    };
+    let (e0, er0) = (m.mass_and_energy().1, er(&m));
+    let dt = 600.0;
+    let (mut sources, mut ph) = (0.0, 0.0);
+    for _ in 0..36 {
+        m.step(Time::new::<second>(dt));
+        let v: Vec<f64> = m
+            .surface_exchange()
+            .iter()
+            .map(|e| e.water_mass_energy - e.precipitation_enthalpy)
+            .collect();
+        sources += dt * m.transform().integrate(&v) * a2;
+        let p: Vec<f64> = m
+            .surface_exchange()
+            .iter()
+            .map(|e| e.precipitation_enthalpy)
+            .collect();
+        ph += dt * m.transform().integrate(&p) * a2;
+    }
+    let (_, _, latent) = m.water_budget();
+    let res_e = m.mass_and_energy().1 - e0 - latent;
+    let res_r = er(&m) - er0 - sources;
+    let (_, fallen, _) = m.water_budget();
+    eprintln!(
+        "saturation adjustment 6 h: rain {fallen:.3e} kg, latent {latent:.4e} J, \
+         E residual {res_e:.3e} J, E_R residual {res_r:.3e} J, mean precipitation enthalpy {:.0} J/kg",
+        ph / fallen
+    );
+    assert!(fallen > 0.0);
+    assert!(
+        (res_r - res_e).abs() < 1e-6 * latent.abs(),
+        "{res_r} {res_e}"
+    );
 }
