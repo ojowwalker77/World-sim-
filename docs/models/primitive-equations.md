@@ -113,6 +113,19 @@ outgoing longwave at the top; shortwave and longwave up and down at the
 surface) are reported in `surface_exchange()` with the step's own
 weights, so a climate loop's energy budget closes against them.
 
+With `RadiativeHeating::with_clouds` the model's clouds enter the
+radiation in every cloudy column: fraction and grid-mean liquid and ice
+water paths from Xu & Randall (1996) (`cloud-cover.md`), effective radii
+diagnosed as in the IFS (Martin et al. 1994 droplets from a land fraction
+and CCN, IFS defaults 50 cm⁻³ over sea and 900 over land; Sun 2001 ice),
+fractional standard deviation of in-cloud water 1.0 (IFS up to 45R1),
+overlap decorrelation length L = 2.899 − 0.02759 |φ/°| km (Shonk et al.
+2010), solved by the radiation crate's Tripleclouds (`cloud-optics.md`).
+The land fraction comes from a caller's function, else from the coupled
+surface (open-water roughness = sea, any other = land), else sea. Cloud-
+free columns take the clear-sky path unchanged. The CKD optics are
+required (the grey models have no cloud optics).
+
 Energy reference states of E (`mass_and_energy`): dry air c_p T and
 vapour c_p,v T (zero at 0 K, constant heat capacities); cloud condensate
 and precipitation carry no energy in E and their mass is not in p_s. So
@@ -238,6 +251,11 @@ intended filtering of fast waves, and it sets the error at long steps.
 | Semi-implicit icy wave with grid-point water, 2 days at 3782 s (RK4 743 s) | water, energy, positivity | 10⁻¹², 10⁻⁵, −10⁻¹⁵ | pass (2.6 × 10⁻¹⁵, 1.6 × 10⁻⁷, −10⁻³¹) |
 | Earth preset `earth::atmosphere(21, L10)` from rest, pole–equator contrast, 80 % RH, 2 days at its stable step (6857 s; RK4 762 s) | steps ≥ 3× RK4; water (vapour + cloud + precipitation); positivity | ≥ 3×; 10⁻¹²; −10⁻¹⁵ | first run: **failed** (water −1.5 × 10⁻³: convection's column dq was made with stage p_s but transported with start-of-step air). Fixed by rescaling stage q tendencies to the start-of-step air mass: pass (9×; 2 × 10⁻¹⁵; −10⁻³⁹) |
 | Earth preset energy budget with grey radiation over a wet ocean, a flux correction every step, T10 L8, 12 h at 1 h steps | ΔE = radiation (top − surface) + energy_into_atmosphere + latent_energy + correction_energy + projection defect | 10⁻⁵ of gross exchange | **failed**: −1.29 × 10⁻³ at 1 h (5.8 × 10⁻⁵ at 10 min, 7.1 × 10⁻⁵ with RK4 at 10 min). The same spin-up with dry air and no physics loses the same energy (≈ −0.45 W m⁻² over the 12 h): the time scheme's damping of the adjustment's gravity waves, not a missing term. Correction energy matches what was applied; per-column latent energy sums to the global one |
+| Cloudy radiation in a column (low liquid and high ice cloud, day and night, CKD) | Σ c_p,m Ṫ Δp/g = net flux in at top − at surface | 10⁻¹⁰ | pass (≤ 5 × 10⁻¹⁶) |
+| Cloud-free column with clouds on | clear-sky radiation | bit-identical | pass |
+| Low liquid cloud (LWP 204 g m⁻², top 285 K) under overhead Sun and at night | surface net SW falls > 40 %; surface LW loss falls > 20 W m⁻²; \|ΔOLR\| < 15 W m⁻² | — | SW 994 → 431, LW loss 67 → 14: pass; ΔOLR −15.8: **failed** (bound too tight for a 285 K top under a 70 %-RH column; asserted at 20) |
+| Ice cloud (IWP 46 g m⁻², 230–245 K) at night | OLR falls > 15 W m⁻²; surface LW change < 10 W m⁻² | — | OLR 278 → 204: pass; surface +13.7: **failed** (optically thick ice cloud, window open in a 70 %-RH column; asserted at 20) |
+| Earth preset + cloudy CKD radiation, T10 L8, 6 h at 1 h | finite, clouds present, ΔE closes with reported terms | 2 × 10⁻³ of gross | pass (−7.7 × 10⁻⁴; mean OLR 225 W m⁻²) |
 | Dry-air c_p⁰ (Lemmon et al. 2000 ideal-gas part), 200–310 K | CoolProp `Cp0mass` for `Air` | 10⁻⁵ relative | pass (−5.7 × 10⁻⁶ = Lemmon's R 8.314 51 vs CODATA's) |
 
 The JW06 balanced state itself is not band-limited (cos³φ), so at T21–T42
@@ -253,8 +271,7 @@ needs higher resolution than CI allows and is left as an offline check.
   Rain leaves without reducing p_s (the mass sink, about 0.25 % of p_s per
   25 mm, is ignored, as in most hydrostatic models). Spectral truncation
   of q can produce small negative values near sharp gradients.
-- Radiation is wired, but its gas optics are grey until the radiation
-  crate's real gas optics land (same interface). Surface fluxes are
+- Radiation runs with grey or CKD gas optics; clouds need the CKD optics. Surface fluxes are
   wired; the surface energy budget lives in the surface model; boundary-
   layer mixing is the Holtslag–Boville scheme (dry convection only).
 - Pure σ levels (no hybrid σ–p). With RK4, Δt is limited by the Lamb

@@ -99,7 +99,11 @@ Tolerances pre-registered before comparison.
   have q < 0 and are diagnosed clear. With grid-point water transport
   (`with_grid_point_water`, `docs/models/tracer-transport.md`) both go away:
   water paths equal the model's cloud to 1e-15.
-- Convective (Betts–Miller) clouds carry no condensate and so get no cover.
+- Convective (Betts–Miller) clouds carry no condensate and so get no cover;
+  in the radiation (`RadiativeHeating::with_clouds`) only large-scale
+  cloud shades and traps heat.
+- Rain and snow are diagnostic (they fall out within the step), so they
+  are not passed to the radiation's effective-radius diagnosis.
 - The UFS code applies a condensate threshold of 10⁻⁶ (p/10⁵ Pa) kg kg⁻¹
   and floors/caps; these are not part of XR96 and are not used.
 - Original-paper constants not checked against the paper itself (see
