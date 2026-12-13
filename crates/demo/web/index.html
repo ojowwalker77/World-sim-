@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>What If box: the dam</title>
+<meta name="claude:search" content="An interactive miniature of a river town in a valley below a dam, running a real flood simulation in the browser. Break the dam, change the wind, the haze and the time of day, and watch the water, waves, sunlight and shadows the physics engine computes. Looks like a tilt-shift photo of a tabletop model; a physics sandbox and flood simulator.">
+<style>
+:root{color-scheme:dark;--ink:#f3efe6;--dim:#b9b2a4;--panel:rgba(20,22,24,.78);--line:rgba(255,255,255,.12);--accent:#e8613a;--ok:#7fc4a6}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;background:#0d0f10;color:var(--ink);font:15px/1.45 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;overflow:hidden}
+#view{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab}
+#view:active{cursor:grabbing}
+#panel{position:fixed;left:16px;bottom:16px;width:min(360px,calc(100vw - 32px));max-height:calc(100vh - 32px);overflow:auto;background:var(--panel);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border:1px solid var(--line);border-radius:14px;padding:16px}
+h1{font-size:20px;line-height:1.1;margin:0 0 2px;font-weight:700;letter-spacing:-.01em}
+.sub{color:var(--dim);font-size:13px;margin:0 0 12px}
+#break{width:100%;min-height:48px;border:0;border-radius:10px;background:var(--accent);color:#fff;font:600 17px/1 inherit;cursor:pointer}
+#break.reset{background:#3a3f44}
+button{font:inherit;color:var(--ink)}
+button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible{outline:2px solid var(--ok);outline-offset:2px}
+.status{margin:10px 0 4px;font-size:14px}
+.status b{font-weight:600}
+.row{display:flex;gap:8px;align-items:center;margin:10px 0}
+.seg{display:flex;flex:1;border:1px solid var(--line);border-radius:9px;overflow:hidden}
+.seg button{flex:1;min-height:40px;background:transparent;border:0;border-left:1px solid var(--line);cursor:pointer}
+.seg button:first-child{border-left:0}
+.seg button[aria-pressed=true]{background:rgba(255,255,255,.16);font-weight:600}
+#play{min-height:40px;min-width:72px;border:1px solid var(--line);border-radius:9px;background:transparent;cursor:pointer}
+.stats{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:12px 0}
+.stat{background:rgba(255,255,255,.06);border-radius:9px;padding:8px 10px}
+.stat span{display:block;color:var(--dim);font-size:13px}
+.stat b{font-size:19px;font-weight:650}
+label.ctl{display:grid;grid-template-columns:5.5em 1fr 4.2em;align-items:center;gap:8px;margin:8px 0;font-size:14px}
+label.ctl output{text-align:right;color:var(--dim);font-variant-numeric:tabular-nums}
+input[type=range]{width:100%;accent-color:var(--accent);height:28px}
+select{font:inherit;font-size:16px;background:#2a2e32;color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:6px}
+#skystate,#rate{color:var(--dim);font-size:13px}
+details{margin-top:10px;font-size:13px;color:var(--dim)}
+summary{cursor:pointer;color:var(--ink);font-size:14px;min-height:28px}
+details ul{padding-left:18px;margin:6px 0}
+details li{margin:3px 0}
+.check{display:flex;gap:8px;align-items:center;font-size:14px;margin:8px 0}
+.check input{width:20px;height:20px;accent-color:var(--accent)}
+.hint{position:fixed;right:16px;top:16px;color:var(--dim);font-size:13px;background:var(--panel);padding:6px 10px;border-radius:8px;border:1px solid var(--line)}
+#loading{position:fixed;inset:0;display:grid;place-items:center;background:#0d0f10;z-index:5;text-align:center;padding:24px}
+#loading[hidden]{display:none}
+#loading h2{font-size:28px;margin:0 0 8px}
+#loadmsg{color:var(--dim)}
+@media(max-width:600px){#panel{left:8px;right:8px;bottom:8px;width:auto;max-height:52vh;padding:12px}.hint{display:none}h1{font-size:18px}}
+</style>
+</head>
+<body>
+<div id="loading"><div><h2>What If box</h2><p id="loadmsg">Starting the engine…</p></div></div>
+<canvas id="view" aria-label="Live view of the miniature valley, town and dam"></canvas>
+<div class="hint">Drag to turn · right-drag or shift-drag to move · scroll to zoom</div>
+<section id="panel">
+  <h1>What if the dam broke?</h1>
+  <p class="sub">A riverside town below a reservoir, at 1:1000. The water, light and lens are the world-sim engine, live.</p>
+  <button id="break" type="button">Break the dam</button>
+  <p class="status"><b id="clock">Starting…</b><br><span id="rate"></span></p>
+  <div class="row">
+    <div class="seg" role="group" aria-label="Simulation speed">
+      <button type="button" data-speed="1" aria-pressed="false">1×</button>
+      <button type="button" data-speed="3" aria-pressed="false">3×</button>
+      <button type="button" data-speed="10" aria-pressed="true">10×</button>
+      <button type="button" data-speed="0" aria-pressed="false">Max</button>
+    </div>
+    <button id="play" type="button">Pause</button>
+  </div>
+  <div class="stats">
+    <div class="stat"><span>Deepest water in the streets</span><b id="deep">dry</b></div>
+    <div class="stat"><span>River flow at the bridge</span><b id="flow">–</b></div>
+  </div>
+  <label class="ctl">Time of day<input id="hours" type="range" min="5.5" max="20.5" step="0.25" value="18.5"><output id="hoursv">18:30</output></label>
+  <div id="skystate">computing the sky…</div>
+  <label class="ctl">Wind<input id="wind" type="range" min="0" max="15" step="1" value="4"><output id="windv">4 m/s</output></label>
+  <label class="ctl">Wind from<select id="from" style="grid-column:2 / 4">
+    <option value="0">north</option><option value="45">north-east</option><option value="90">east</option><option value="135">south-east</option>
+    <option value="180">south</option><option value="225">south-west</option><option value="270" selected>west</option><option value="315">north-west</option>
+  </select></label>
+  <label class="ctl">Haze<input id="haze" type="range" min="0" max="1" step="0.02" value="0.26"><output id="hazev">0.26</output></label>
+  <label class="check"><input id="lens" type="checkbox" checked> Miniature lens (50 mm, f/4, on a 1:1000 model)</label>
+  <details>
+    <summary>What is real here, and what is missing</summary>
+    <ul>
+      <li>Water: the engine's shallow-water solver on 4 m cells over the whole valley, with the real bed, Manning friction, the houses and bridge piers as obstacles. The dam fails whole and at once (the textbook worst case).</li>
+      <li>Light: the Sun's position for 45° N, 21 September 2026; sunlight and skylight computed spectrally through the standard atmosphere with Rayleigh and aerosol scattering; colours from measured reflectance.</li>
+      <li>Waves: the wind sea spectrum (Elfouhaily 1997) with real dispersion, carried by the river's mean current.</li>
+      <li>Exposure: an incident-light meter (ISO 2720), the same display curve as the reference renderer.</li>
+      <li>Missing: wind does not push the water yet; floodwater carries no mud; water reflects only the sky, not the houses; no light bounces between walls; no Moon, stars or lamps at night; trees and the bridge deck do not touch the flow.</li>
+    </ul>
+  </details>
+</section>
+<script src="app.js"></script>
+</body>
+</html>

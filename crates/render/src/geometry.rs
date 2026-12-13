@@ -43,6 +43,12 @@ impl Triangle {
         self.v0 + (self.e1 + self.e2) / 3.0
     }
 
+    /// Corners (v0, v1, v2) in winding order, for exporting the mesh to
+    /// other viewers.
+    pub fn vertices(&self) -> [Vec3; 3] {
+        [self.v0, self.v0 + self.e1, self.v0 + self.e2]
+    }
+
     /// Area, m².
     pub fn area(&self) -> f64 {
         0.5 * self.e1.cross(self.e2).length()

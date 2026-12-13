@@ -1,3 +1,4 @@
 /target
 **/*.rs.bk
 .DS_Store
+/crates/demo/web/worldsim_demo.wasm
