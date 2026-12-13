@@ -94,6 +94,22 @@ pub struct EnergyBudget {
     pub storage: f64,
     /// Enthalpy fresh water carried into the surface, ΔW_h.
     pub water_enthalpy: f64,
+    /// Change of the air's water energy relative to E, ΔW_R: E_R = E_a +
+    /// ∫ `water_reference_energy` is the air's energy with liquid water at
+    /// its triple point as reference, the surface's reference.
+    pub water_reference: f64,
+    /// Heating of the air by non-radiative, non-precipitating column
+    /// physics (boundary layer, flux corrections) less E's count of the
+    /// vapour it adds, Σ `sensible_heating` dt.
+    pub sensible: f64,
+    /// Enthalpy of the vapour those physics add, Σ `evaporation_enthalpy` dt.
+    pub evaporation_enthalpy: f64,
+    /// Enthalpy precipitation carries out of the air, Σ
+    /// `precipitation_enthalpy` dt.
+    pub precipitation_enthalpy: f64,
+    /// Dry-air energy that water sources and sinks at fixed p_s create,
+    /// Σ `water_mass_energy` dt.
+    pub water_mass: f64,
 }
 
 impl EnergyBudget {
@@ -122,6 +138,33 @@ impl EnergyBudget {
     pub fn exchange(&self) -> f64 {
         self.planet_residual() - self.atmosphere_residual() - self.surface_residual()
     }
+
+    /// The atmosphere's residual in the shared water reference:
+    /// ΔE_R − (F_top − R_s + sensible + evaporation enthalpy −
+    /// precipitation enthalpy + dry-air term + ΔD).
+    pub fn atmosphere_reference_residual(&self) -> f64 {
+        self.atmosphere + self.water_reference
+            - (self.top - self.surface_radiation + self.sensible + self.evaporation_enthalpy
+                - self.precipitation_enthalpy
+                + self.water_mass
+                + self.truncation)
+    }
+
+    /// The planet's residual in the shared water reference: ΔE_R + ΔH_s −
+    /// F_top.
+    pub fn planet_reference_residual(&self) -> f64 {
+        self.planet_residual() + self.water_reference
+    }
+
+    /// The interface mismatch in the shared reference: the planet's
+    /// residual less the atmosphere's and the surface's. With one water
+    /// reference on both sides this is what the surface and the air book
+    /// differently for the same heat and water crossing between them.
+    pub fn reference_exchange(&self) -> f64 {
+        self.planet_reference_residual()
+            - self.atmosphere_reference_residual()
+            - self.surface_residual()
+    }
 }
 
 /// Global sums at assembly (or accumulated since), J.
@@ -137,6 +180,11 @@ struct EnergyLedger {
     surface_radiation: f64,
     turbulent: f64,
     storage: f64,
+    water_reference: f64,
+    sensible: f64,
+    evaporation_enthalpy: f64,
+    precipitation_enthalpy: f64,
+    water_mass: f64,
 }
 
 /// The atmosphere and the surface under it, stepped together.
@@ -184,6 +232,7 @@ impl Climate {
             correction: self.integrate_ledger(m.correction_energy()),
             truncation: m.projection_defect().1,
             water_enthalpy: self.integrate(&self.surface.water_enthalpy()),
+            water_reference: self.integrate(&m.water_reference_energy()),
             ..EnergyLedger::default()
         }
     }
@@ -203,6 +252,11 @@ impl Climate {
             truncation: now.truncation - s.truncation,
             storage: f.storage,
             water_enthalpy: now.water_enthalpy - s.water_enthalpy,
+            water_reference: now.water_reference - s.water_reference,
+            sensible: f.sensible,
+            evaporation_enthalpy: f.evaporation_enthalpy,
+            precipitation_enthalpy: f.precipitation_enthalpy,
+            water_mass: f.water_mass,
         }
     }
 
@@ -216,6 +270,10 @@ impl Climate {
         let top = field(&|a| a.toa_sw_down - a.toa_sw_up + a.toa_lw_down - a.toa_lw_up);
         let radiation = field(&|a| a.sw_down - a.sw_up + a.lw_down - a.lw_up);
         let turbulent = field(&|a| a.energy_into_atmosphere);
+        let sensible = field(&|a| a.sensible_heating);
+        let evaporation_enthalpy = field(&|a| a.evaporation_enthalpy);
+        let precipitation_enthalpy = field(&|a| a.precipitation_enthalpy);
+        let water_mass = field(&|a| a.water_mass_energy);
         let storage: Vec<f64> = self
             .surface
             .last_exchange()
@@ -228,6 +286,10 @@ impl Climate {
         f.surface_radiation += radiation;
         f.turbulent += turbulent;
         f.storage += storage;
+        f.sensible += sensible;
+        f.evaporation_enthalpy += evaporation_enthalpy;
+        f.precipitation_enthalpy += precipitation_enthalpy;
+        f.water_mass += water_mass;
         self.last_dt = dt;
         self.steps += 1;
         Ok(())

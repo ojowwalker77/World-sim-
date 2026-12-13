@@ -105,7 +105,7 @@ fn main() {
     let w0 = c.water_budget();
     let tiles0 = c.surface.water();
     let mut csv = String::from(
-        "day,t_skin_global_K,t_skin_land_K,t_skin_ocean_K,t_skin_min_K,t_skin_max_K,precip_mm_d,evap_mm_d,olr_W_m2,asr_W_m2,net_toa_W_m2,sfc_net_rad_W_m2,sensible_W_m2,sea_ice_nh_1e6km2,sea_ice_sh_1e6km2,snow_land_kg_m2,r_atmos_W_m2,r_surface_W_m2,exchange_W_m2,exchange_less_Lv_P_minus_E_W_m2,planet_W_m2,water_rel,wall_s\n",
+        "day,t_skin_global_K,t_skin_land_K,t_skin_ocean_K,t_skin_min_K,t_skin_max_K,precip_mm_d,evap_mm_d,olr_W_m2,asr_W_m2,net_toa_W_m2,sfc_net_rad_W_m2,sensible_W_m2,sea_ice_nh_1e6km2,sea_ice_sh_1e6km2,snow_land_kg_m2,r_atmos_W_m2,r_surface_W_m2,exchange_W_m2,exchange_less_Lv_P_minus_E_W_m2,planet_W_m2,r_atmos_ref_W_m2,exchange_ref_W_m2,planet_ref_W_m2,water_rel,wall_s\n",
     );
     let lv = latent_heat(273.16);
     let steps_per_day = (86_400.0 / dt).round() as usize;
@@ -239,7 +239,7 @@ fn main() {
             + (w1.pending - w0.pending)
             - (w1.truncation - w0.truncation);
         let line = format!(
-            "{day},{t_global:.3},{t_land:.3},{t_ocean:.3},{tmin:.2},{tmax:.2},{:.4},{:.4},{:.3},{:.3},{:.3},{:.3},{:.3},{:.4},{:.4},{:.3},{:.4},{:.3e},{:.4},{:.4},{:.4},{:.3e},{:.0}",
+            "{day},{t_global:.3},{t_land:.3},{t_ocean:.3},{tmin:.2},{tmax:.2},{:.4},{:.4},{:.3},{:.3},{:.3},{:.3},{:.3},{:.4},{:.4},{:.3},{:.4},{:.3e},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.3e},{:.0}",
             acc[0] / n * 86_400.0,
             acc[1] / n * 86_400.0,
             acc[2] / n,
@@ -257,6 +257,15 @@ fn main() {
             // rains out more than it evaporates shows L_v (P − E) here.
             per(e.exchange(), e_prev.exchange()) - lv * (acc[0] - acc[1]) / n,
             per(e.planet_residual(), e_prev.planet_residual()),
+            per(
+                e.atmosphere_reference_residual(),
+                e_prev.atmosphere_reference_residual()
+            ),
+            per(e.reference_exchange(), e_prev.reference_exchange()),
+            per(
+                e.planet_reference_residual(),
+                e_prev.planet_reference_residual()
+            ),
             imbalance / w1.vapour,
             start.elapsed().as_secs_f64()
         );
