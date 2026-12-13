@@ -199,6 +199,13 @@ low stratocumulus deck reflects 209 W m⁻² more sunlight at μ₀ = 0.5, and
 cirrus cuts the outgoing longwave by 51 W m⁻²; thick cloud radiates as a
 black body. Model card `docs/models/cloud-optics.md`.
 
+Aerosols (`worldsim_radiation::aerosol_optics`): the 13 aerosol types of
+ECMWF's forecast model (sea salt, dust, organics, black carbon, sulfate)
+with their optical properties averaged onto the same g-points. The whole
+scheme (gases, clouds, aerosols, solver) reproduces ECMWF's own ecRad
+output on its 32-column pole-to-pole test case to 0.0001 W m⁻² at every
+level. Model card `docs/models/aerosol-optics.md`.
+
 Next: **M2b** rigid-body rotation (Euler's equations), and water follow-ups:
 an ice-aware (ρ, u) equilibrium for freezing flow cells.
 

@@ -303,3 +303,52 @@ fn diagnosed_effective_radii() {
     let out = run(&s, &c, 0.5, 1.0, 2000.0);
     assert!(out.sw_up[0].is_finite() && out.lw_up[0].is_finite());
 }
+
+/// Aerosols through the column interface: without clouds or aerosols the
+/// Tripleclouds path equals the cloudless all-sky one; a heavy dust
+/// layer (1 g m⁻² of the two finer IFS dust bins, a dust-storm load)
+/// dims the surface sunlight, heats the layer and adds downward longwave.
+#[test]
+fn aerosols_through_the_column() {
+    use worldsim_radiation::column::Aerosols;
+    let s = setup();
+    let nk = s.p.layers();
+    let rad = ColumnRadiation::new(CkdLongwave::default(), CkdShortwave::default());
+    let mut ws = Workspace::new(nk);
+    let col = column(&s, 0.5);
+    let mut bare = ColumnOutput::new(nk);
+    rad.compute_tripleclouds(&col, None, None, &mut ws, &mut bare);
+    let clear = run(&s, &Cloud::clear(nk), 0.5, 1.0, 2000.0);
+    for k in 0..=nk {
+        assert!((bare.sw_down[k] - clear.sw_down[k]).abs() < 1e-9);
+        assert!((bare.lw_up[k] - clear.lw_up[k]).abs() < 1e-9);
+    }
+    // 0.5 g m⁻² each of dust bins 1 and 2, spread over 800–600 hPa.
+    let mut mmr = vec![vec![0.0; nk]; 13];
+    let layers: Vec<usize> = (0..nk)
+        .filter(|&k| s.p.p_layer[k] > 60_000.0 && s.p.p_layer[k] < 80_000.0)
+        .collect();
+    let air: f64 = layers
+        .iter()
+        .map(|&k| (s.p.p_half[k + 1] - s.p.p_half[k]) / 9.80665)
+        .sum();
+    for &k in &layers {
+        mmr[3][k] = 0.5e-3 / air;
+        mmr[4][k] = 0.5e-3 / air;
+    }
+    let mut dusty = ColumnOutput::new(nk);
+    let aer = Aerosols {
+        mass_mixing_ratio: &mmr,
+    };
+    rad.compute_tripleclouds(&col, None, Some(&aer), &mut ws, &mut dusty);
+    let dimming = bare.sw_down[nk] - dusty.sw_down[nk];
+    let k = layers[layers.len() / 2];
+    println!(
+        "dust: surface SW −{dimming:.1} W m⁻², heating {:.3} → {:.3} K/day",
+        bare.dtdt_sw[k] * 86400.0,
+        dusty.dtdt_sw[k] * 86400.0
+    );
+    assert!(dimming > 10.0);
+    assert!(dusty.dtdt_sw[k] > bare.dtdt_sw[k]);
+    assert!(dusty.lw_down[nk] > bare.lw_down[nk]);
+}
