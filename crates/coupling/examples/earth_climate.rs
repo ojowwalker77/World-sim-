@@ -65,11 +65,7 @@ fn main() {
     let radiation = if std::env::var_os("EARTH_CLEAR_SKY").is_some() {
         radiation
     } else {
-        radiation.with_clouds(
-            XuRandall::default(),
-            Some(Box::new(land_fraction_at)),
-            None,
-        )
+        radiation.with_clouds(XuRandall::default(), Some(Box::new(land_fraction_at)), None)
     };
 
     let half = PrimitiveEquations::uniform_levels(levels);
