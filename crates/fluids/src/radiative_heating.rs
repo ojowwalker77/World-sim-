@@ -21,17 +21,47 @@
 //! fluxes (SW and LW, up and down) at the surface and at the top of the
 //! atmosphere are reported in the surface exchange.
 //!
+//! With [`RadiativeHeating::with_clouds`] the model's clouds enter the
+//! radiation: cloud fraction and grid-mean liquid and ice water paths per
+//! layer from [`XuRandall`] (`cloud_cover.rs`), effective radii diagnosed
+//! as in the IFS ([`effective_radius::diagnose`]: Martin et al. 1994
+//! droplets, Sun 2001 ice), the fractional standard deviation of in-cloud
+//! water 1.0 and the overlap decorrelation length of Shonk et al. (2010),
+//! L = 2.899 − 0.02759 |φ/°| km; the all-sky solver is ecRad's
+//! Tripleclouds ([`ColumnRadiation::compute_all_sky`]). Cloud optics need
+//! the CKD gas optics; the grey models have none.
+//!
 //! Model card: `docs/models/primitive-equations.md` (radiation section).
 
-use crate::primitive::{ColumnForcing, ColumnState, ColumnTendency};
+use crate::cloud_cover::XuRandall;
+use crate::primitive::{ColumnForcing, ColumnState, ColumnTendency, Roughness};
 use worldsim_radiation::column::{
-    Column, ColumnOutput, ColumnRadiation, Gases, LongwaveOptics, ShortwaveOptics, Surface,
+    Clouds, Column, ColumnOutput, ColumnRadiation, Gases, LongwaveOptics, ShortwaveOptics, Surface,
     Workspace,
 };
+use worldsim_radiation::effective_radius::{self, DropletSource};
 use worldsim_radiation::solar;
 
 type SurfaceTemperature = Box<dyn Fn(f64, f64) -> f64 + Send + Sync>;
 type OzoneProfile = Box<dyn Fn(f64, f64) -> f64 + Send + Sync>;
+type LandFraction = Box<dyn Fn(f64, f64) -> f64 + Send + Sync>;
+
+/// Fractional standard deviation of in-cloud water content (ECMWF IFS up
+/// to cycle 45R1; Hogan & Bozzo 2018).
+pub const CLOUD_FRACTIONAL_STD: f64 = 1.0;
+
+/// Overlap decorrelation length at latitude `lat` (rad), m: Shonk et al.
+/// (Q. J. R. Meteorol. Soc. 136, 1191 (2010)), L = 2.899 − 0.02759 |φ/°| km.
+pub fn decorrelation_length(lat: f64) -> f64 {
+    (2.899 - 0.027_59 * lat.to_degrees().abs()) * 1.0e3
+}
+
+/// How the radiation sees the model's clouds.
+struct CloudRadiation {
+    cover: XuRandall,
+    land_fraction: Option<LandFraction>,
+    ccn: Option<f64>,
+}
 
 /// Radiative heating as column physics for the primitive-equation core.
 pub struct RadiativeHeating<L: LongwaveOptics, S: ShortwaveOptics> {
@@ -48,6 +78,7 @@ pub struct RadiativeHeating<L: LongwaveOptics, S: ShortwaveOptics> {
     pub well_mixed: [f64; 3],
     surface_temperature: SurfaceTemperature,
     ozone: Option<OzoneProfile>,
+    clouds: Option<CloudRadiation>,
 }
 
 impl<L: LongwaveOptics, S: ShortwaveOptics> std::fmt::Debug for RadiativeHeating<L, S> {
@@ -83,6 +114,7 @@ impl<L: LongwaveOptics, S: ShortwaveOptics> RadiativeHeating<L, S> {
             well_mixed: [0.0; 3],
             surface_temperature: Box::new(t_surface),
             ozone: None,
+            clouds: None,
         }
     }
 
@@ -97,6 +129,26 @@ impl<L: LongwaveOptics, S: ShortwaveOptics> RadiativeHeating<L, S> {
     ) -> Self {
         self.well_mixed = [co2, ch4, n2o];
         self.ozone = Some(Box::new(o3));
+        self
+    }
+
+    /// Lets the model's clouds (cloud water and ice, [`XuRandall`] cover)
+    /// shade and trap radiation. Droplet effective radii need where the
+    /// droplets form: `land_fraction(lat, lon)` (0–1) if given; otherwise
+    /// the coupled surface's roughness (open water counts as sea, any other
+    /// surface as land), and sea without a surface. `ccn` (cm⁻³) overrides
+    /// the IFS defaults (50 over sea, 900 over land).
+    pub fn with_clouds(
+        mut self,
+        cover: XuRandall,
+        land_fraction: Option<Box<dyn Fn(f64, f64) -> f64 + Send + Sync>>,
+        ccn: Option<f64>,
+    ) -> Self {
+        self.clouds = Some(CloudRadiation {
+            cover,
+            land_fraction,
+            ccn,
+        });
         self
     }
 
@@ -141,7 +193,50 @@ impl<L: LongwaveOptics, S: ShortwaveOptics> RadiativeHeating<L, S> {
         };
         let mut ws = Workspace::new(nk);
         let mut out = ColumnOutput::new(nk);
-        self.radiation.compute(&column, &mut ws, &mut out);
+        let cloudy = self.clouds.as_ref().and_then(|c| {
+            let layers = c.cover.column(col);
+            layers
+                .fraction
+                .iter()
+                .any(|f| *f > 0.0)
+                .then_some((c, layers))
+        });
+        match cloudy {
+            None => self.radiation.compute(&column, &mut ws, &mut out),
+            Some((c, layers)) => {
+                let land = match (&c.land_fraction, col.surface) {
+                    (Some(f), _) => f(col.lat, col.lon),
+                    (None, Some(s)) => match s.roughness {
+                        Roughness::Ocean { .. } => 0.0,
+                        Roughness::Fixed { .. } => 1.0,
+                    },
+                    (None, None) => 0.0,
+                };
+                let source = DropletSource {
+                    land_fraction: land,
+                    ccn: c.ccn,
+                };
+                let (re_liquid, re_ice) = effective_radius::diagnose(
+                    &column,
+                    &layers.fraction,
+                    &layers.liquid_water_path,
+                    &layers.ice_water_path,
+                    &source,
+                    col.lat.sin(),
+                );
+                let clouds = Clouds {
+                    fraction: &layers.fraction,
+                    liquid_water_path: &layers.liquid_water_path,
+                    ice_water_path: &layers.ice_water_path,
+                    liquid_effective_radius: &re_liquid,
+                    ice_effective_radius: &re_ice,
+                    fractional_std: CLOUD_FRACTIONAL_STD,
+                    decorrelation_length: decorrelation_length(col.lat),
+                };
+                self.radiation
+                    .compute_all_sky(&column, &clouds, &mut ws, &mut out);
+            }
+        }
         out
     }
 }
