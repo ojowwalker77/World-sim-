@@ -30,6 +30,7 @@ use crate::surface::{LandColumn, SurfaceError};
 
 const FRACTIONS: &str = include_str!("../data/land_fraction_1deg.txt");
 const OZONE: &str = include_str!("../data/ozone_rfmip_zonal.txt");
+const AIR: &str = include_str!("../data/air_rfmip_zonal.txt");
 
 /// Sub-points per 1° cell in the fraction file.
 const SUB_POINTS: f64 = 400.0;
@@ -171,19 +172,102 @@ impl PresentDayGases {
     /// rad: linear in latitude between band centres (held beyond 85°) and
     /// in ln p between table pressures (held beyond the table).
     pub fn ozone(&self, p: f64, lat: f64) -> f64 {
-        let x = ((lat.to_degrees() + 85.0) / 10.0).clamp(0.0, 17.0);
-        let b = (x.floor() as usize).min(16);
-        let fb = x - b as f64;
-        let lp = p.max(self.pressure[0]).ln();
-        let n = self.pressure.len();
-        let k = self
-            .pressure
-            .partition_point(|&q| q.ln() <= lp)
-            .clamp(1, n - 1);
-        let (l0, l1) = (self.pressure[k - 1].ln(), self.pressure[k].ln());
-        let fk = ((lp - l0) / (l1 - l0)).clamp(0.0, 1.0);
-        let at = |band: &[f64]| band[k - 1] + fk * (band[k] - band[k - 1]);
-        (1.0 - fb) * at(&self.bands[b]) + fb * at(&self.bands[b + 1])
+        zonal_profile(&self.pressure, &self.bands, p, lat)
+    }
+}
+
+/// A zonal table (18 bands of 10°, 85° S first, at ascending `pressure`)
+/// at pressure `p` Pa and latitude `lat` rad: linear in latitude between
+/// band centres (held beyond 85°) and in ln p between table pressures
+/// (held beyond the table).
+fn zonal_profile(pressure: &[f64], bands: &[Vec<f64>], p: f64, lat: f64) -> f64 {
+    let (b, fb) = band_weights(lat);
+    let lp = p.max(pressure[0]).ln();
+    let n = pressure.len();
+    let k = pressure.partition_point(|&q| q.ln() <= lp).clamp(1, n - 1);
+    let (l0, l1) = (pressure[k - 1].ln(), pressure[k].ln());
+    let fk = ((lp - l0) / (l1 - l0)).clamp(0.0, 1.0);
+    let at = |band: &[f64]| band[k - 1] + fk * (band[k] - band[k - 1]);
+    (1.0 - fb) * at(&bands[b]) + fb * at(&bands[b + 1])
+}
+
+/// The lower band index and the weight of the upper one at `lat` rad.
+fn band_weights(lat: f64) -> (usize, f64) {
+    let x = ((lat.to_degrees() + 85.0) / 10.0).clamp(0.0, 17.0);
+    let b = (x.floor() as usize).min(16);
+    (b, x - b as f64)
+}
+
+/// Zonal-mean present-day air temperature, water vapour and surface
+/// temperature from the 100 RFMIP-IRF present-day profiles (Pincus,
+/// Forster & Stevens 2016, GMD 9, 3447), weighted by their site weights in
+/// 10° bands (`tools/coupling/gen_present_day_air.py`). A start for the
+/// Earth run closer to the real atmosphere than an idealised formula: the
+/// sites are snapshots of reanalysis states, about six per band, so the
+/// table is a sample of the present climate, not a climatology.
+#[derive(Debug, Clone)]
+pub struct PresentDayAir {
+    pressure: Vec<f64>,
+    temperature: Vec<Vec<f64>>,
+    water_vapour: Vec<Vec<f64>>,
+    surface: Vec<f64>,
+}
+
+impl PresentDayAir {
+    /// The vendored table.
+    pub fn new() -> Self {
+        let mut a = Self {
+            pressure: Vec::new(),
+            temperature: Vec::new(),
+            water_vapour: Vec::new(),
+            surface: Vec::new(),
+        };
+        for line in AIR.lines().filter(|l| !l.starts_with('#')) {
+            let w: Vec<&str> = line.split_whitespace().collect();
+            let nums = |s: &[&str]| -> Vec<f64> {
+                s.iter().map(|x| x.parse().expect("air file")).collect()
+            };
+            match w[0] {
+                "pressure_pa" => a.pressure = nums(&w[1..]),
+                "surface" => a.surface.push(w[2].parse().expect("air file")),
+                "temperature" => a.temperature.push(nums(&w[2..])),
+                "water_vapour" => a.water_vapour.push(nums(&w[2..])),
+                _ => panic!("air file: unknown line"),
+            }
+        }
+        assert!(a.surface.len() == 18 && a.temperature.len() == 18 && a.water_vapour.len() == 18);
+        a
+    }
+
+    /// Air temperature, K, at pressure `p` Pa and latitude `lat` rad.
+    pub fn temperature(&self, p: f64, lat: f64) -> f64 {
+        zonal_profile(&self.pressure, &self.temperature, p, lat)
+    }
+
+    /// Water vapour amount fraction, mol mol⁻¹ (moist-air basis, as RFMIP).
+    pub fn water_vapour(&self, p: f64, lat: f64) -> f64 {
+        zonal_profile(&self.pressure, &self.water_vapour, p, lat)
+    }
+
+    /// Specific humidity, kg kg⁻¹: x M_w / (x M_w + (1 − x) M_a), with the
+    /// IAPWS-95 water and CIPM-2007 dry-air molar masses.
+    pub fn specific_humidity(&self, p: f64, lat: f64) -> f64 {
+        let x = self.water_vapour(p, lat);
+        let mw = worldsim_thermo::iapws95::WATER.molar_mass;
+        let ma = worldsim_thermo::humid_air::DRY_AIR_MOLAR_MASS;
+        x * mw / (x * mw + (1.0 - x) * ma)
+    }
+
+    /// Surface (skin) temperature, K, at latitude `lat` rad.
+    pub fn surface_temperature(&self, lat: f64) -> f64 {
+        let (b, fb) = band_weights(lat);
+        (1.0 - fb) * self.surface[b] + fb * self.surface[b + 1]
+    }
+}
+
+impl Default for PresentDayAir {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
