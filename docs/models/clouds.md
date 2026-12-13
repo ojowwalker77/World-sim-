@@ -165,6 +165,8 @@ Tolerances set before the runs, except where noted.
 | Freezing at 225 K, melting at 285 K | droplets gone below 233.15 K; c_p,m ΔT = −L_f m + L_v Δq | water 10⁻¹³; enthalpy 10⁻³ | pass (1.6 × 10⁻¹²) |
 | Global wave with ice, as below, 2 days | same budgets incl. cloud ice | 10⁻⁵ (the bound of the warm wave) | pass (water −1.7 × 10⁻⁶, energy 1.5 × 10⁻⁶) |
 | Global baroclinic wave T21 L10, saturated below σ = 0.3, 2 days | water: vapour + cloud + precipitation − truncation defect; energy: ΔE − microphysics − defect | 10⁻⁵ (set after a first run, see below) | pass (water −1.8 × 10⁻⁶, energy 4.9 × 10⁻⁷) |
+| Rain evaporating into a layer at exactly 273.16 K (Earth run day 17 regression) | finite, saturated, c_p,m ΔT + L_v Δq ≈ 0 | saturation 10⁻¹²; enthalpy 700 J/kg × Δq (the L_v jump at the Murphy–Koop / Wagner–Pruß join) | pass |
+| Saturation adjustment 272–274.5 K, supersaturation 1.0001–1.5 | finite, condenses, warms | — | pass |
 
 The global bound: the first run was checked against 10⁻⁸ (the bound of
 the instant-rain-out test) and failed. The microphysics itself is exact on
@@ -176,6 +178,13 @@ that the microphysics produces: the same humidity without condensation
 drifts only 1.6 × 10⁻¹⁰. The bound 10⁻⁵ was set after that run. The
 instant-rain-out path in the same saturated state drifts by
 −9.8 × 10⁻⁸ (water) and 2.1 × 10⁻⁶ (energy) without any accounting.
+
+The equilibrium temperature is found by a safeguarded Newton iteration
+(bracket by doubling steps, bisection when a Newton step leaves it).
+Plain Newton with a centred slope failed in the Earth run: at 273.16 K
+the slope straddled the 687 J/kg jump of L_v where the supercooled
+(Murphy–Koop) and IAPWS (Wagner–Pruß) vapour pressures join, and the
+iterate left for 848 K and NaN.
 
 ## Known limitations
 - Without `with_ice`, deposition below 273.16 K falls out as snow at

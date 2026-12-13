@@ -366,3 +366,46 @@ fn droplets_freeze_below_minus_forty_and_ice_melts_above_zero() {
     );
     assert!((budget / (lf * 1e-4)).abs() < 1e-3);
 }
+
+/// Regression (Earth run, day 17): rain evaporating into a layer just
+/// melted to exactly 273.16 K. The centred slope of the equilibrium
+/// function straddled the Murphy–Koop / Wagner–Pruß join of e_s,liq there
+/// and plain Newton jumped to 848 K and NaN. The result must be the
+/// saturated equilibrium, conserving c_p,m T + L_v q to the tolerance of
+/// the L_v jump (687 J/kg × Δq).
+#[test]
+fn evaporation_at_the_triple_point_reaches_saturation() {
+    let p = 16.5 / 20.0 * 101_388.312_173_176_31;
+    let (t0, q0, avail) = (273.16, 4.039_550_762_176_652e-3, 3.141_659_486_510_192e-4);
+    let cpm = (1.0 - q0) * CPD + q0 * cpv();
+    let (t1, q1) = evaporate_liquid(t0, p, q0, avail, CPD, cpv());
+    assert!(t1.is_finite() && q1.is_finite(), "{t1} {q1}");
+    assert!(q1 > q0 && q1 < q0 + avail, "q1 {q1}");
+    assert!(
+        (q1 - qs(t1, p)).abs() < 1e-12,
+        "not saturated: {q1} vs {}",
+        qs(t1, p)
+    );
+    let imbalance = cpm * (t1 - t0) + lv(t1) * (q1 - q0);
+    assert!(imbalance.abs() < 700.0 * (q1 - q0), "energy {imbalance}");
+}
+
+/// The phase-switching saturation adjustment stays finite and saturated
+/// around the triple point, where L and q_s change branch.
+#[test]
+fn saturation_adjustment_is_regular_across_the_triple_point() {
+    use worldsim_fluids::primitive::saturation_adjustment;
+    let p = 80_000.0;
+    let mut t = 272.0;
+    while t < 274.5 {
+        for s in [1.0001, 1.01, 1.1, 1.5] {
+            let q = s * humid_air::saturation_specific_humidity_si(t, p, t < 273.16);
+            let (t1, q1) = saturation_adjustment(t, p, q, CPD, cpv());
+            assert!(
+                t1.is_finite() && q1.is_finite() && q1 < q && t1 > t,
+                "{t} {s}: {t1} {q1}"
+            );
+        }
+        t += 0.013;
+    }
+}

@@ -145,19 +145,71 @@ pub fn saturation_adjustment(t: f64, p: f64, q: f64, cp_dry: f64, cp_vapour: f64
     };
     let cpm = (1.0 - q) * cp_dry + q * cp_vapour;
     let f = |x: f64| cpm * (x - t) - latent(x) * (q - qs(x));
-    // Newton with a centred-difference slope (f is smooth on either side
-    // of the triple point; the root lies on one side).
-    let mut x = t;
-    for _ in 0..50 {
-        let h = 1e-4;
-        let d = (f(x + h) - f(x - h)) / (2.0 * h);
-        let dx = f(x) / d;
-        x -= dx;
-        if dx.abs() < 1e-12 * x {
+    let x = increasing_root(f, t);
+    (x, qs(x))
+}
+
+/// Root of an increasing function `f` of temperature (K), starting from
+/// `x0`: a bracket is found by doubling steps from 1 K, then Newton steps
+/// with a centred-difference slope are taken while they stay inside the
+/// bracket, bisection otherwise. The moist-equilibrium functions this
+/// serves have kinks and jumps at 273.16 K (phase switch, and the
+/// Murphy–Koop / Wagner–Pruß join of e_s,liq), where plain Newton can
+/// leave the physical range; if f jumps across zero there, the result is
+/// that point.
+pub(crate) fn increasing_root(f: impl Fn(f64) -> f64, x0: f64) -> f64 {
+    let f0 = f(x0);
+    if f0 == 0.0 {
+        return x0;
+    }
+    let dir = if f0 > 0.0 { -1.0 } else { 1.0 };
+    let (mut lo, mut hi) = (x0, x0);
+    let mut step = 1.0;
+    for _ in 0..60 {
+        let y = x0 + dir * step;
+        if (f(y) > 0.0) == (f0 > 0.0) {
+            if dir > 0.0 {
+                lo = y
+            } else {
+                hi = y
+            }
+            step *= 2.0;
+        } else {
+            if dir > 0.0 {
+                hi = y
+            } else {
+                lo = y
+            }
             break;
         }
     }
-    (x, qs(x))
+    let mut x = x0;
+    for _ in 0..200 {
+        let fx = f(x);
+        if fx == 0.0 {
+            return x;
+        }
+        if fx > 0.0 {
+            hi = x;
+        } else {
+            lo = x;
+        }
+        let h = 1e-4;
+        let d = (f(x + h) - f(x - h)) / (2.0 * h);
+        let newton = x - fx / d;
+        let next = if d > 0.0 && newton > lo && newton < hi {
+            newton
+        } else {
+            0.5 * (lo + hi)
+        };
+        // Converged when a Newton step is at round-off, or the bracket has
+        // collapsed (a jump across zero).
+        if (next - x).abs() <= 1e-14 * x || hi - lo <= 4.0 * f64::EPSILON * x {
+            return next;
+        }
+        x = next;
+    }
+    x
 }
 
 /// Physics acting on one column: forcing, friction, heating. Called at
