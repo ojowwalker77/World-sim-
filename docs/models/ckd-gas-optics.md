@@ -53,6 +53,11 @@ line-by-line shortwave fluxes.
   two-stream solver (`shortwave`, PIFM coefficients, adding method).
 
 ## Sources
+- RFMIP-IRF: R. Pincus, P. M. Forster & B. Stevens, Geosci. Model Dev. 9,
+  3447 (2016), doi:10.5194/gmd-9-3447-2016; conditions UColorado-RFMIP-1-2
+  (CC BY-SA 4.0); benchmark AER LBLRTM-12-8 rad-irf r1i1p1f1 on CMIP6 ESGF
+  (version 20190514; CC BY-NC-SA 4.0, only profile-weighted means vendored);
+  `tools/radiation/gen_rfmip.py`.
 - Hogan, R. J., and M. Matricardi, 2022: A tool for generating fast
   k-distribution gas-optics models for weather and climate applications.
   J. Adv. Model. Earth Syst., 14, e2022MS003033, doi:10.1029/2022MS003033.
@@ -125,6 +130,7 @@ calls per column.
 | Shortwave forcing, CO₂ 280→560 and 180→2240 ppm, CH₄ 350→3500 ppb, N₂O 190→540 ppb, both sets | CKDMIP LBLRTM | rms ≈ 2× measured | pass (TOA rms 0.018, 0.075, 0.071, 0.009; surface absorbed 0.067, 0.166, 0.221, 0.034 W m⁻²) |
 | U.S. Standard 1976 (AFGL, CO₂ 330 ppm): OLR, surface down, 2×CO₂ forcing at top, 11 km and surface | our line-by-line reference (`lbl_longwave`, one angle) | 1.0, 1.5; 0.15, 0.15, 0.4 W m⁻² | pass (OLR 259.62 vs 259.22; forcing 2.79 vs 2.74, 5.19 vs 5.22, 2.65 vs 2.85) |
 | Present-day fluxes, 50 Evaluation-1 profiles, one angle, no CFCs | our line-by-line reference (`worldsim_lw_fluxes.txt`, HITRAN2024 + MT_CKD 4.3) | OLR rms 1.0, max 2.5; surface down rms 3, max 6, \|mean\| 1.5 W m⁻²; heating rms 0.4, 0.12 K d⁻¹ | pass (OLR +0.42 mean, 0.75 rms; surface +0.72, 2.0 rms; 0.23 and 0.072 K d⁻¹; the spectroscopy difference to CKDMIP dominates) |
+| **RFMIP-IRF** (Pincus et al. 2016): 100 sites × 18 experiments (present day, pre-industrial, 0.5–8×CO₂, PI CH₄/N₂O/O₃/halocarbons, +4 K, +4 K constant RH, "future", LGM), profile-weighted global means; LW 3 Gauss angles, SW PIFM two-stream; gases H₂O, O₃, CO₂, CH₄, N₂O, CFC-11-eq, CFC-12 | AER LBLRTM v12.8 (CMIP6 RFMIP, forcing index 1, all 40 gases) | fluxes: OLR 0.6, TOA SW up 0.05, surface LW down 1.5, surface SW down 0.6 W m⁻²; forcing vs present day: 0.3, 0.03, 0.7, 0.2 | pass (fluxes max 0.54, 0.03, 1.30, 0.50; forcing max 0.28, 0.019, 0.68, 0.17, the largest in the +4 K experiment; 4×CO₂ TOA forcing error −0.03, 8×CO₂ −0.20) |
 
 The largest Evaluation-2 errors (9 W m⁻² in the downward flux at two
 half levels) sit below layers where the water-vapour mole fraction jumps
@@ -145,4 +151,7 @@ stratosphere-adjusted value and is not directly comparable.
 - The shortwave model's solar spectrum is CKDMIP's (scaled to 1361
   W m⁻²), fixed inside the g points; our TSIS-1 HSRS (`solar`) is not yet
   used to reweight it, and solar-cycle variability is not included.
-- No clouds or aerosols yet.
+- Clouds and aerosols: see `cloud-optics.md` and `aerosol-optics.md`.
+- HFC-134a-equivalent is not represented separately (RFMIP's `hfc134aeq`,
+  0.26 ppb present day); the CFC-11-equivalent carries the other minor
+  halocarbons as in CKDMIP.
