@@ -26,6 +26,7 @@ pub mod sphere;
 pub mod surface_layer;
 pub mod tracer_transport;
 pub mod transport;
+pub mod water_enthalpy;
 
 pub use boussinesq::{
     Boussinesq, BoussinesqFluid, BuoyancyModel, LinearEquationOfState, Side as BoussinesqSide,

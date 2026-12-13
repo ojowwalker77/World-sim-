@@ -253,3 +253,30 @@ fn checked_ranges() {
     assert!(humid_air::saturation_specific_humidity(tk(293.15), p, false).is_ok());
     assert!(humid_air::latent_heat_vaporization(tk(400.0)).is_err());
 }
+
+/// Regression: the extrapolated SR1-86 liquid density crossed zero at
+/// 185.9 K and the liquid saturation humidity there came out as −1.6
+/// (an Earth climate run condensed 880 kg m⁻² of water in one layer).
+/// Over the whole Murphy–Koop range and atmospheric pressures q_s,l must
+/// be positive, finite and increasing with T, and f and L_v finite.
+#[test]
+fn supercooled_liquid_saturation_is_regular_down_to_123_k() {
+    use worldsim_thermo::humid_air::{
+        enhancement_factor_liquid_si, latent_heat_vaporization_si, saturation_specific_humidity_si,
+        MIN_TEMPERATURE_LIQUID,
+    };
+    for p in [1e3, 13_125.57, 5e4, 101_325.0, 3e5] {
+        let mut last = 0.0;
+        let mut t = MIN_TEMPERATURE_LIQUID;
+        while t <= 273.16 {
+            let q = saturation_specific_humidity_si(t, p, false);
+            let f = enhancement_factor_liquid_si(t, p);
+            let l = latent_heat_vaporization_si(t);
+            assert!(q.is_finite() && q > last, "q_s {q} at {t} K, {p} Pa");
+            assert!((1.0..1.5).contains(&f), "f {f} at {t} K, {p} Pa");
+            assert!((2.4e6..2.9e6).contains(&l), "L_v {l} at {t} K");
+            last = q;
+            t += 0.01;
+        }
+    }
+}
