@@ -206,6 +206,12 @@ scheme (gases, clouds, aerosols, solver) reproduces ECMWF's own ecRad
 output on its 32-column pole-to-pole test case to 0.0001 W m⁻² at every
 level. Model card `docs/models/aerosol-optics.md`.
 
+RFMIP (the radiation benchmark of CMIP6): on its 100 sites and 18
+greenhouse-gas and warming experiments, global-mean clear-sky fluxes are
+within 0.6 W m⁻² of AER's line-by-line LBLRTM at the top of the
+atmosphere, and the forcing of each experiment within 0.3 W m⁻² (4×CO₂:
+0.03 W m⁻²).
+
 Next: **M2b** rigid-body rotation (Euler's equations), and water follow-ups:
 an ice-aware (ρ, u) equilibrium for freezing flow cells.
 
