@@ -188,3 +188,33 @@ fn frozen_ground_sheds_rain() {
     eprintln!("rain {total:.1} kg/m², runoff thawed {thawed:.2}, frozen {frozen:.2}");
     assert!(frozen > thawed && frozen > 0.5 * total);
 }
+
+#[test]
+fn a_trace_of_snow_in_rain_melts_on_warm_ground() {
+    // Found by the first Earth run: 10⁻¹³ kg m⁻² s⁻¹ of snow with 3×10⁻⁵
+    // of rain on 280 K ground started a pack of 10⁻¹⁰ kg m⁻² that took
+    // the rain and had no finite temperature. A fall below the minimum
+    // pack melts on arrival, its latent heat taken from the skin; water
+    // and heat close as for rain.
+    let g = Ground::new(&layers(loam(), (0.3, 4), (1.7, 4)), |_| -1.0, |z| 280.0 - z).unwrap();
+    let mut land = LandColumn::with_ground(g, 0.265, 0.95);
+    let w0 = land.water();
+    let h0 = heat(&land);
+    let dt = 3600.0;
+    let (mut fallen, mut stored, mut evaporated) = (0.0, 0.0, 0.0);
+    for i in 0..24 {
+        let snow = if i % 2 == 0 { 1.28e-13 } else { 2.0e-7 };
+        let f = forcing(&land, 0.01, 275.2, 0.004, 405.0, 242.0, 3.2e-5, snow);
+        let out = land.step(dt, &f).unwrap();
+        assert!(land.snow.is_empty());
+        assert!((out.snowmelt - 333_550.0 * snow).abs() < 1e3 * snow);
+        fallen += dt * (3.2e-5 + snow);
+        evaporated += dt * out.evaporation;
+        stored += dt * out.storage;
+    }
+    let dw = land.water() - w0 - (fallen - evaporated);
+    let de = heat(&land) - h0 - stored - land.water_enthalpy();
+    eprintln!("water {dw:.3e} kg/m², heat {de:.3e} J/m²");
+    assert!(dw.abs() < 1e-9 * fallen);
+    assert!(de.abs() < 1e-3);
+}

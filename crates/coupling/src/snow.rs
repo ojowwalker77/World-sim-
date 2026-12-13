@@ -73,8 +73,9 @@ pub const BAND_WEIGHTS: [f64; 3] = [0.71, 0.21, 0.08];
 /// Brun (1989) wet-snow grain growth, m³ s⁻¹ and m³ s⁻¹ %⁻³.
 const V0: f64 = 1.28e-17;
 const V1: f64 = 4.22e-19;
-/// A pack lighter than this (kg m⁻²) is handed to the ground.
-const MIN_PACK: f64 = 1e-3;
+/// A pack lighter than this (kg m⁻²) is handed to the ground; a fall
+/// lighter than this on bare ground or ice does not start one.
+pub const MIN_PACK: f64 = 1e-3;
 
 /// Density of fresh snow (kg m⁻³) falling through air at `t_air` K with
 /// wind speed `wind` m/s (Crocus eq. 1, Pahaut 1976).

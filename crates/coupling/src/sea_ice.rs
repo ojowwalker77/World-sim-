@@ -362,7 +362,8 @@ impl SeaIceSlab {
         let de_dts = f.devaporation_dqs * view.dqs_dts;
         let e0 = self.enthalpy();
         let m0 = self.total_mass();
-        if self.ice_covered() && (!self.snow.is_empty() || f.snow > 0.0) {
+        // A fall too light to start a pack melts on arrival (below).
+        if self.ice_covered() && (!self.snow.is_empty() || dt * f.snow >= crate::snow::MIN_PACK) {
             return self.step_snow(dt, f, e0, m0);
         }
         // Fresh water: rain and snow join the slab, evaporation leaves it,
