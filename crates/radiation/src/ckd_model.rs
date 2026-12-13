@@ -33,6 +33,7 @@
 
 use std::sync::OnceLock;
 
+use crate::aerosol_optics::{AerosolOptics, AerosolTable};
 use crate::cloud_optics::{CloudOptics, ScatteringTable};
 use crate::column::{Column, LongwaveOptics, Optics, ShortwaveOptics};
 use crate::hitran::{isotopologues, molecule};
@@ -445,6 +446,59 @@ impl CkdModel {
         mapping
     }
 
+    /// Weights mapping surface properties given in wavelength intervals to
+    /// the g points: ecRad's `calc_mapping_from_bands` (per g point, not
+    /// fluxes). `wavelength_bound` (m, increasing, N − 1 values) splits the
+    /// spectrum into N intervals; interval `n` takes input property
+    /// `i_intervals[n]` (0-based). Each spectral interval of the model
+    /// contributes its overlap with the wavelength interval, weighted by
+    /// the solar spectral irradiance (shortwave) or the Planck function at
+    /// 273.15 K at its centre (longwave), and by the g point's fraction of
+    /// it. Returns `[g][input]`, each row normalised to 1.
+    pub fn band_mapping(&self, wavelength_bound: &[f64], i_intervals: &[usize]) -> Vec<Vec<f64>> {
+        let n_int = i_intervals.len();
+        assert_eq!(wavelength_bound.len() + 1, n_int);
+        let n_in = i_intervals.iter().max().unwrap() + 1;
+        let iv = &self.spectral_intervals;
+        let nw = iv.len();
+        let weight: Vec<f64> = if self.is_shortwave() {
+            self.solar_spectral_irradiance.clone()
+        } else {
+            iv.iter()
+                .map(|&(a, b)| planck_wavenumber(0.5 * (a + b), 273.15))
+                .collect()
+        };
+        let mut mapping = vec![vec![0.0; n_in]; self.ng];
+        for (jint, &input) in i_intervals.iter().enumerate() {
+            for (jw, &(w1, w2)) in iv.iter().enumerate() {
+                // Wavelength interval jint spans wavelength_bound[jint − 1]
+                // to wavelength_bound[jint], i.e. wavenumbers
+                // 0.01/bound[jint] to 0.01/bound[jint − 1] (cm⁻¹).
+                let hi = if jint == 0 {
+                    w2
+                } else {
+                    w2.min(0.01 / wavelength_bound[jint - 1])
+                };
+                let lo = if jint == n_int - 1 {
+                    w1
+                } else {
+                    w1.max(0.01 / wavelength_bound[jint])
+                };
+                if hi > lo {
+                    let f = weight[jw] * (hi - lo) / (w2 - w1);
+                    for (g, row) in mapping.iter_mut().enumerate() {
+                        row[input] += self.gpoint_fraction[g * nw + jw] * f;
+                    }
+                }
+            }
+        }
+        for row in &mut mapping {
+            let s: f64 = row.iter().sum();
+            row.iter_mut().for_each(|x| *x /= s);
+        }
+        mapping
+    }
+
     /// Number of g points.
     pub fn n_g(&self) -> usize {
         self.ng
@@ -604,6 +658,20 @@ fn cloud_optics_of(model: &'static CkdModel) -> &'static (CloudOptics, CloudOpti
     })
 }
 
+/// IFS aerosol optics on the g points of a vendored model.
+fn aerosol_optics_of(model: &'static CkdModel) -> &'static AerosolOptics {
+    static LW: OnceLock<AerosolOptics> = OnceLock::new();
+    static SW: OnceLock<AerosolOptics> = OnceLock::new();
+    let cell = if std::ptr::eq(model, CkdModel::lw_climate()) {
+        &LW
+    } else if std::ptr::eq(model, CkdModel::sw_climate()) {
+        &SW
+    } else {
+        panic!("aerosol optics are set up for the vendored ecCKD models only");
+    };
+    cell.get_or_init(|| AerosolOptics::new(AerosolTable::ifs_50r1(), model))
+}
+
 /// In-cloud optics of liquid and ice at g point `i`, combined and
 /// delta-Eddington scaled (ecRad `general_cloud_optics`).
 fn cloud_point(model: &'static CkdModel, i: usize, liquid: (f64, f64), ice: (f64, f64)) -> Optics {
@@ -682,6 +750,10 @@ impl LongwaveOptics for CkdLongwave {
     fn cloud(&self, i: usize, liquid: (f64, f64), ice: (f64, f64)) -> Option<Optics> {
         Some(cloud_point(self.model, i, liquid, ice))
     }
+
+    fn aerosol(&self) -> Option<&AerosolOptics> {
+        Some(aerosol_optics_of(self.model))
+    }
 }
 
 /// [`CkdModel`] (shortwave) as the shortwave optics of [`crate::column`]:
@@ -749,6 +821,10 @@ impl ShortwaveOptics for CkdShortwave {
 
     fn cloud(&self, i: usize, liquid: (f64, f64), ice: (f64, f64)) -> Option<Optics> {
         Some(cloud_point(self.model, i, liquid, ice))
+    }
+
+    fn aerosol(&self) -> Option<&AerosolOptics> {
+        Some(aerosol_optics_of(self.model))
     }
 }
 

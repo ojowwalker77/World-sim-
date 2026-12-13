@@ -17,6 +17,7 @@
 //!
 //! Model card: `docs/models/radiative-transfer.md`.
 
+use crate::aerosol_optics::{relative_humidity, AerosolOptics};
 use crate::longwave::{fluxes_no_scattering, AngularQuadrature};
 use crate::shortwave::{adding, delta_scale, layer_response, LayerResponse};
 pub use crate::tripleclouds::Optics;
@@ -99,6 +100,15 @@ pub struct Clouds<'a> {
     pub decorrelation_length: f64,
 }
 
+/// Aerosols of a column for [`ColumnRadiation::compute_tripleclouds`]:
+/// mass mixing ratio (kg kg⁻¹) per layer of each of the 13 IFS aerosol
+/// classes, in the order of [`crate::aerosol_optics::IFS_CLASSES`].
+#[derive(Debug, Clone, Copy)]
+pub struct Aerosols<'a> {
+    /// `mass_mixing_ratio[class][k]`.
+    pub mass_mixing_ratio: &'a [Vec<f64>],
+}
+
 /// Longwave optical properties, one spectral point at a time.
 pub trait LongwaveOptics: Send + Sync {
     /// Number of spectral points (bands × g-points).
@@ -122,6 +132,10 @@ pub trait LongwaveOptics: Send + Sync {
     fn cloud(&self, _i: usize, _liquid: (f64, f64), _ice: (f64, f64)) -> Option<Optics> {
         None
     }
+    /// Aerosol optics on this model's spectral points, if it has them.
+    fn aerosol(&self) -> Option<&AerosolOptics> {
+        None
+    }
 }
 
 /// Shortwave optical properties, one spectral point at a time.
@@ -142,6 +156,10 @@ pub trait ShortwaveOptics: Send + Sync {
     ) -> f64;
     /// As [`LongwaveOptics::cloud`].
     fn cloud(&self, _i: usize, _liquid: (f64, f64), _ice: (f64, f64)) -> Option<Optics> {
+        None
+    }
+    /// Aerosol optics on this model's spectral points, if it has them.
+    fn aerosol(&self) -> Option<&AerosolOptics> {
         None
     }
 }
@@ -340,10 +358,40 @@ impl<L: LongwaveOptics, S: ShortwaveOptics> ColumnRadiation<L, S> {
         ws: &mut Workspace,
         out: &mut ColumnOutput,
     ) {
+        self.compute_tripleclouds(col, Some(clouds), None, ws, out);
+    }
+
+    /// [`compute_all_sky`](Self::compute_all_sky) with optional clouds and
+    /// aerosols. Aerosols (IFS classes, ecRad general aerosol optics)
+    /// absorb in the longwave (no longwave aerosol scattering, as the IFS)
+    /// and absorb and scatter in the shortwave, delta-Eddington scaled and
+    /// added to the clear-sky gas optics. Hydrophilic aerosols use the
+    /// relative-humidity bin of each layer
+    /// ([`relative_humidity`](crate::aerosol_optics::relative_humidity) at
+    /// the layer's midpoint pressure and mean half-level temperature).
+    pub fn compute_tripleclouds(
+        &self,
+        col: &Column,
+        clouds: Option<&Clouds>,
+        aerosols: Option<&Aerosols>,
+        ws: &mut Workspace,
+        out: &mut ColumnOutput,
+    ) {
         let nk = col.t_layer.len();
         assert!(nk >= 2, "column needs at least two layers");
         assert_eq!(col.p_half.len(), nk + 1, "p_half must have K+1 values");
         assert_eq!(col.cp.len(), nk, "cp must have K values");
+        let zeros = vec![0.0; nk];
+        let clear = Clouds {
+            fraction: &zeros,
+            liquid_water_path: &zeros,
+            ice_water_path: &zeros,
+            liquid_effective_radius: &zeros,
+            ice_effective_radius: &zeros,
+            fractional_std: 0.0,
+            decorrelation_length: 1.0,
+        };
+        let clouds = clouds.unwrap_or(&clear);
         for a in [
             clouds.fraction,
             clouds.liquid_water_path,
@@ -361,6 +409,38 @@ impl<L: LongwaveOptics, S: ShortwaveOptics> ColumnRadiation<L, S> {
             );
         }
         resolve_half_temperatures(col, &mut ws.t_half);
+        // Aerosol layer inputs: RH bin and air mass per area.
+        let aerosol_layers: Option<(&Aerosols, Vec<usize>, Vec<f64>)> = aerosols.map(|a| {
+            assert_eq!(
+                a.mass_mixing_ratio.len(),
+                crate::aerosol_optics::IFS_CLASSES.len(),
+                "aerosols need the 13 IFS classes"
+            );
+            for m in a.mass_mixing_ratio {
+                assert_eq!(m.len(), nk, "aerosol fields must have K values");
+            }
+            let opt = self
+                .shortwave
+                .aerosol()
+                .or(self.longwave.aerosol())
+                .expect("optics model without aerosol optics");
+            let irh = (0..nk)
+                .map(|k| {
+                    let p = 0.5 * (col.p_half[k] + col.p_half[k + 1]);
+                    let t = 0.5 * (ws.t_half[k] + ws.t_half[k + 1]);
+                    opt.rh_index(relative_humidity(col.q_vapour[k], p, t))
+                })
+                .collect();
+            let air = (0..nk)
+                .map(|k| (col.p_half[k + 1] - col.p_half[k]) / col.gravity)
+                .collect();
+            (a, irh, air)
+        });
+        let aerosol_at = |opt: &AerosolOptics, i: usize, k: usize| -> [f64; 3] {
+            let (a, irh, air) = aerosol_layers.as_ref().unwrap();
+            let m: Vec<f64> = a.mass_mixing_ratio.iter().map(|c| c[k]).collect();
+            opt.layer(i, &m, irh[k], air[k])
+        };
         let settings = Settings::default();
         // Overlap parameter between layers k and k+1 from the hydrostatic
         // distance between their midpoints (ecRad set_overlap_param).
@@ -423,6 +503,16 @@ impl<L: LongwaveOptics, S: ShortwaveOptics> ColumnRadiation<L, S> {
                 &mut ws.b_layer,
                 &mut ws.b_half,
             );
+            if aerosol_layers.is_some() {
+                let opt = self
+                    .longwave
+                    .aerosol()
+                    .expect("longwave model without aerosol optics");
+                for k in 0..nk {
+                    let [od, scat, _] = aerosol_at(opt, i, k);
+                    ws.tau[k] += od - scat;
+                }
+            }
             gas.push(ws.tau.clone());
             planck.push(ws.b_half.iter().map(|b| pi * b).collect::<Vec<f64>>());
             emission[i] = col.surface.emissivity * pi * b_s;
@@ -446,12 +536,33 @@ impl<L: LongwaveOptics, S: ShortwaveOptics> ColumnRadiation<L, S> {
                     .shortwave
                     .point(col, i, &mut ws.tau, &mut ws.ssa, &mut ws.asym);
                 incoming[i] = frac * col.toa_solar_flux;
+                let aer = aerosol_layers.as_ref().map(|_| {
+                    self.shortwave
+                        .aerosol()
+                        .expect("shortwave model without aerosol optics")
+                });
                 gas.push(
                     (0..nk)
-                        .map(|k| Optics {
-                            od: ws.tau[k],
-                            ssa: ws.ssa[k],
-                            asym: ws.asym[k],
+                        .map(|k| {
+                            let (od, ssa, asym) = (ws.tau[k], ws.ssa[k], ws.asym[k]);
+                            let Some(opt) = aer else {
+                                return Optics { od, ssa, asym };
+                            };
+                            // Aerosol delta-Eddington scaled (ecRad
+                            // `delta_eddington_extensive`), then added.
+                            let [a_od, a_scat, a_scat_g] = aerosol_at(opt, i, k);
+                            let g = if a_scat > 0.0 { a_scat_g / a_scat } else { 0.0 };
+                            let f = g * g;
+                            let a_od = a_od - a_scat * f;
+                            let a_scat_g = a_scat_g - a_scat * f;
+                            let a_scat = a_scat * (1.0 - f);
+                            let scat = ssa * od + a_scat;
+                            let total = od + a_od;
+                            Optics {
+                                od: total,
+                                ssa: (scat / total.max(1e-24)).min(1.0),
+                                asym: (asym * ssa * od + a_scat_g) / scat.max(1e-24),
+                            }
                         })
                         .collect::<Vec<_>>(),
                 );

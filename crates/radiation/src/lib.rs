@@ -31,6 +31,7 @@
 //! Model cards: `docs/models/radiative-transfer.md`,
 //! `docs/models/gas-absorption.md`.
 
+pub mod aerosol_optics;
 pub mod afgl;
 pub mod ckd_model;
 pub mod ckdmip;

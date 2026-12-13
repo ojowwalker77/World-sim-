@@ -158,15 +158,16 @@ independent-column average; without clear-sky scattering it is.
 | Random vs maximum overlap of adjacent half-covered layers | more reflection | > 10 W m⁻² | pass (281 vs 238) |
 | Inhomogeneity lowers albedo (FSD 1.5 vs 0.1) | plane-parallel albedo bias | sign | pass |
 | Column heating closes the energy budget | flux divergence | 1e-9 rel | pass |
+| **Full scheme vs ecRad on its IFS meridian case** (with aerosols, see `aerosol-optics.md`): all-sky and clear-sky fluxes at every half level of 32 columns, cloud cover | ecRad `ecrad_meridian_ecckd_tc_out_REFERENCE.nc` | 1e-3 W m⁻², cover 1e-4 | pass (max 6.9e-5 W m⁻²) |
 | Martin droplet number at default CCN (sea 50.575 cm⁻³) and r_e(0.3 g m⁻³) = 12.25 µm sea, 6.92 µm land | formula; observed 10–14 µm marine Sc | 0.01 µm | pass |
 | r_e ∝ L^(1/3), bounds 4–30 µm, rain enlarges, more CCN shrinks | formula | 1e-12 | pass |
 | Sun (2001) D_e at −40 °C, 0.01 g m⁻³ = 43.8 µm; latitude bounds 60/20 µm; 155 µm cap | formula | 0.01 µm | pass |
 | Column diagnosis = point formulas at in-cloud content | definition | 1e-18 m | pass |
 
 ## Known limitations
-- No direct line-by-line or ecRad output comparison of cloudy fluxes yet:
-  the ecRad `test/ifs/ecrad_meridian` reference includes 13 aerosol
-  species, so it needs the aerosol optics port first (next step).
+- Agreement with ecRad shows the port is faithful; the accuracy of the
+  scheme itself (Tripleclouds vs 3D/independent columns, two-stream) is
+  that documented by Hogan & Bozzo (2018) and Shonk & Hogan (2008).
 - The effective-radius diagnosis is empirical (fits to aircraft data);
   CCN defaults are fixed numbers until aerosols are prognostic.
 - No 3D effects (SPARTACUS), no snow/rain optics, no aerosol–cloud
