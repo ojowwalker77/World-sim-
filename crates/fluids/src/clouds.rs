@@ -156,20 +156,11 @@ fn after_phase_change(t: f64, cpm: f64, e: f64) -> f64 {
 }
 
 /// Liquid saturation equilibrium: the root of
-/// c_p,m (T′ − T) = L_v(T′)(q − q_s,l(T′)) (Newton, centred slope).
+/// c_p,m (T′ − T) = L_v(T′)(q − q_s,l(T′)) (safeguarded Newton).
 fn liquid_equilibrium(t: f64, p: f64, q: f64, cpm: f64) -> (f64, f64) {
     let f =
         |x: f64| cpm * (x - t) - humid_air::latent_heat_vaporization_si(x) * (q - qs_liquid(x, p));
-    let mut x = t;
-    for _ in 0..50 {
-        let h = 1e-4;
-        let d = (f(x + h) - f(x - h)) / (2.0 * h);
-        let dx = f(x) / d;
-        x -= dx;
-        if dx.abs() < 1e-12 * x {
-            break;
-        }
-    }
+    let x = crate::primitive::increasing_root(f, t);
     (x, qs_liquid(x, p))
 }
 
