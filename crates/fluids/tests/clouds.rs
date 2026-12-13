@@ -381,7 +381,11 @@ fn evaporation_at_the_triple_point_reaches_saturation() {
     let (t1, q1) = evaporate_liquid(t0, p, q0, avail, CPD, cpv());
     assert!(t1.is_finite() && q1.is_finite(), "{t1} {q1}");
     assert!(q1 > q0 && q1 < q0 + avail, "q1 {q1}");
-    assert!((q1 - qs(t1, p)).abs() < 1e-12, "not saturated: {q1} vs {}", qs(t1, p));
+    assert!(
+        (q1 - qs(t1, p)).abs() < 1e-12,
+        "not saturated: {q1} vs {}",
+        qs(t1, p)
+    );
     let imbalance = cpm * (t1 - t0) + lv(t1) * (q1 - q0);
     assert!(imbalance.abs() < 700.0 * (q1 - q0), "energy {imbalance}");
 }
@@ -397,7 +401,10 @@ fn saturation_adjustment_is_regular_across_the_triple_point() {
         for s in [1.0001, 1.01, 1.1, 1.5] {
             let q = s * humid_air::saturation_specific_humidity_si(t, p, t < 273.16);
             let (t1, q1) = saturation_adjustment(t, p, q, CPD, cpv());
-            assert!(t1.is_finite() && q1.is_finite() && q1 < q && t1 > t, "{t} {s}: {t1} {q1}");
+            assert!(
+                t1.is_finite() && q1.is_finite() && q1 < q && t1 > t,
+                "{t} {s}: {t1} {q1}"
+            );
         }
         t += 0.013;
     }
