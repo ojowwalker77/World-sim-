@@ -15,8 +15,8 @@ use std::time::Instant;
 use worldsim_coupling::atmosphere_surface::SurfaceTile;
 use worldsim_coupling::climate::Climate;
 use worldsim_coupling::earth::{
-    ape_control_sst, land_fraction_at, present_day_surface, surface_fractions, PresentDayGases,
-    SurfaceSetup,
+    ape_control_sst, land_fraction_at, present_day_surface, surface_fractions, PresentDayAir,
+    PresentDayGases, SurfaceSetup,
 };
 use worldsim_coupling::surface::latent_heat;
 use worldsim_fluids::cloud_cover::XuRandall;
@@ -70,21 +70,42 @@ fn main() {
 
     let half = PrimitiveEquations::uniform_levels(levels);
     let mut m = earth::atmosphere(trunc, &half).with_forcing(radiation);
-    // Idealised start: resting air, pole-to-equator contrast, 80 %
-    // relative humidity below σ = 0.3 (as the fluids preset test).
-    let t_air = |lat: f64, s: f64| (300.0 - 40.0 * lat.sin().powi(2)) * s.powf(0.19);
+    // Start: resting air at 1000 hPa. EARTH_START=formula gives the
+    // idealised start of the first runs (pole-to-equator contrast, 80 %
+    // relative humidity below σ = 0.3, aqua-planet control SST); the
+    // default takes air temperature, humidity and surface temperature from
+    // the RFMIP present-day zonal means.
+    let formula = std::env::var("EARTH_START").is_ok_and(|v| v == "formula");
+    let air = PresentDayAir::new();
+    let t_formula = |lat: f64, s: f64| (300.0 - 40.0 * lat.sin().powi(2)) * s.powf(0.19);
+    let t_air = |lat: f64, s: f64| {
+        if formula {
+            t_formula(lat, s)
+        } else {
+            air.temperature(s * 1.0e5, lat)
+        }
+    };
     m.initialize(|_, _| [1.0e5, 0.0], |_, lat, s| [0.0, 0.0, t_air(lat, s)]);
     m.initialize_humidity(|_, lat, s| {
-        if s < 0.3 {
+        if !formula {
+            air.specific_humidity(s * 1.0e5, lat)
+        } else if s < 0.3 {
             0.0
         } else {
-            let tt = t_air(lat, s);
+            let tt = t_formula(lat, s);
             0.8 * humid_air::saturation_specific_humidity_si(tt, s * 1.0e5, tt < 273.16)
         }
     });
+    let t_skin = |lat: f64| {
+        if formula {
+            ape_control_sst(lat)
+        } else {
+            air.surface_temperature(lat)
+        }
+    };
     let (land_frac, _) = surface_fractions(m.transform());
     let surface = present_day_surface(m.transform(), &SurfaceSetup::default(), |lat, _| {
-        ape_control_sst(lat)
+        t_skin(lat)
     })
     .unwrap();
     let is_land: Vec<f64> = surface

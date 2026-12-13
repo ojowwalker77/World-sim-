@@ -5,8 +5,8 @@ use std::f64::consts::PI;
 
 use worldsim_coupling::atmosphere_surface::SurfaceTile;
 use worldsim_coupling::earth::{
-    ape_control_sst, land_fraction_at, present_day_surface, surface_fractions, PresentDayGases,
-    SurfaceSetup,
+    ape_control_sst, land_fraction_at, present_day_surface, surface_fractions, PresentDayAir,
+    PresentDayGases, SurfaceSetup,
 };
 use worldsim_fluids::sphere::SphericalHarmonics;
 
@@ -93,4 +93,37 @@ fn point_lookups_find_land_and_sea() {
     assert_eq!(at(0.5, -150.5), 0.0); // central Pacific
     assert_eq!(at(-80.5, 60.5), 1.0); // East Antarctica
     assert_eq!(at(47.5, 360.0 + 2.5), 1.0); // France, longitude past 360°
+}
+
+#[test]
+fn present_day_air_has_an_earthlike_tropical_column_and_stratosphere() {
+    // Bounds are textbook values of the tropical and polar atmosphere
+    // (a few band values had been printed while generating the table),
+    // wide because the table holds a few reanalysis snapshots per band,
+    // not a climatology.
+    let a = PresentDayAir::new();
+    let eq = 5f64.to_radians();
+    let ts = a.surface_temperature(eq);
+    assert!((295.0..305.0).contains(&ts), "tropical surface {ts}");
+    let cold = (5..=20)
+        .map(|k| {
+            let p = 5.0e3 + 1.0e3 * k as f64;
+            (a.temperature(p, eq), p)
+        })
+        .fold((f64::MAX, 0.0), |m, x| if x.0 < m.0 { x } else { m });
+    assert!((185.0..205.0).contains(&cold.0), "tropopause {cold:?}");
+    assert!((7.0e3..1.3e4).contains(&cold.1), "tropopause {cold:?}");
+    let x = a.water_vapour(1.0e5, eq);
+    assert!((0.015..0.04).contains(&x), "tropical surface vapour {x}");
+    let q = a.specific_humidity(1.0e5, eq);
+    assert!(q < x && q > 0.6 * x, "q {q} vs x {x}");
+    for lat in [-75.0f64, 5.0, 45.0] {
+        let t = a.temperature(1.0e3, lat.to_radians());
+        assert!((205.0..245.0).contains(&t), "10 hPa at {lat}: {t}");
+    }
+    let pole = a.surface_temperature((-85f64).to_radians());
+    assert!((220.0..265.0).contains(&pole), "Antarctic surface {pole}");
+    eprintln!(
+        "tropical surface {ts:.1} K, tropopause {cold:?}, vapour {x:.4}, Antarctic {pole:.1} K"
+    );
 }

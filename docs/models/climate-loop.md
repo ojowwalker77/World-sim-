@@ -74,7 +74,8 @@ Inputs and their sources:
 | Soil | loam (40 % sand, 20 % clay), 2 m of ground in 8 cells, head −1 m | as the climate-loop test; no soil map yet |
 | Ice sheets | 1000 kg m⁻² of fresh snow (Crocus fresh density and optical diameter) on frozen ground | a stand-in: there is no ice-sheet model and no orography yet |
 | Ocean | 50 m slab, S_A = 35 g kg⁻¹, no ocean heat transport | — |
-| Start | sea and land skin at the aqua-planet control SST, 27 °C (1 − sin²(3φ/2)) within 60°, 0 °C poleward (Zappa, Lucarini & Navarra 2011, arXiv:1110.2522 §2); air at rest, T = (300 − 40 sin²φ) σ^0.19 K, 80 % relative humidity below σ = 0.3; 20 March 2000 | idealised start, so the first days are spin-up |
+| Start (first runs; `EARTH_START=formula`) | sea and land skin at the aqua-planet control SST, 27 °C (1 − sin²(3φ/2)) within 60°, 0 °C poleward (Zappa, Lucarini & Navarra 2011, arXiv:1110.2522 §2); air at rest, T = (300 − 40 sin²φ) σ^0.19 K, 80 % relative humidity below σ = 0.3; 20 March 2000 | idealised start, so the first days are spin-up |
+| Start (default since the first runs) | air at rest on 1000 hPa; air temperature, water vapour (mole fraction, converted with the IAPWS-95 and CIPM-2007 molar masses) and sea and land skin from zonal means of the 100 RFMIP-IRF present-day profiles in 10° bands, linear in latitude and ln p (`PresentDayAir`, `tools/coupling/gen_present_day_air.py`; the same table and weighting as the ozone) | Pincus, Forster & Stevens 2016, GMD 9, 3447. About six reanalysis snapshots per band, so a sample of today's climate rather than a climatology; 90–80° S takes 80–70° S. Tropical column: surface 300.9 K, tropopause 195 K at 100 hPa, surface vapour 0.025 mol mol⁻¹ |
 
 Pre-registered checks (written before the first full run):
 
