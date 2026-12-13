@@ -123,11 +123,23 @@ fn vapor_volume_si(t: f64, e: f64) -> f64 {
     WATER.specific_gas_constant * t / e + b
 }
 
+/// Lowest temperature at which the liquid volume is evaluated, K: the
+/// homogeneous ice-nucleation limit of bulk water at 0.1 MPa (about
+/// 235 K; Kanno, Speedy & Angell, Science 189, 880 (1975)), below which
+/// no liquid density is measured.
+pub const LIQUID_VOLUME_MIN_TEMPERATURE: f64 = 235.0;
+
 /// Specific volume of liquid water on the saturation line (SR1-86
-/// auxiliary density; below 273.16 K extrapolated), m³/kg.
+/// auxiliary density), m³/kg. Below 273.16 K the correlation is
+/// extrapolated, and below [`LIQUID_VOLUME_MIN_TEMPERATURE`] it is held at
+/// its value there: the extrapolated polynomial crosses zero at 185.9 K
+/// (ρ′ = 980, 644, 5.6 kg m⁻³ at 240, 200, 186 K), which made the
+/// enhancement factor and L_v diverge. The liquid volume enters only the
+/// Poynting term of f (v′(p − e_s)/RT < 3 × 10⁻⁴ for p ≤ 0.3 MPa) and
+/// L_v (v′/v″ < 10⁻⁸ below 235 K), so the held value is immaterial there.
 #[inline]
 fn liquid_volume_si(t: f64) -> f64 {
-    1.0 / saturation_densities_aux_si(t).0
+    1.0 / saturation_densities_aux_si(t.max(LIQUID_VOLUME_MIN_TEMPERATURE)).0
 }
 
 /// Latent heat of vaporisation (J/kg) by Clausius–Clapeyron, without range
