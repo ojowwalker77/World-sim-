@@ -102,6 +102,7 @@ Tolerances fixed before the runs.
 | Same run: energy, atmosphere side | r_a = ΔE_a − (F_top − R_s + T + ΔL + ΔC + ΔD) | \|r_a\| < 1 W m⁻² global mean (the weather thread measured −0.45 W m⁻² for this preset at 1 h steps from rest; it is the time scheme damping gravity waves near 1/Δt without returning the energy as heat, −0.05 W m⁻² at 30 min steps) | pass: −0.038 W m⁻² |
 | Same run: energy, surface side | r_s = ΔH_s − (S + ΔW_h) | 1e-9 of Σ \|storage\| Δt | pass (8.4e-15) |
 | Same run: exchange term | estimate before the run: rain reaching the surface carries its liquid enthalpy (~4×10⁴–7×10⁴ J kg⁻¹ above the TEOS-10 reference at 10–17 °C, times ~3×10⁻⁵ kg m⁻² s⁻¹ ≈ 1–2 W m⁻²) that the air never held; evaporation leaves the surface as h_v(T_s) and enters the air as c_pv T | \|exchange\| < 5 W m⁻² global mean (sanity bound; it is reported, not closed) | pass: 4.04 W m⁻², more than the 1–2 W m⁻² estimated from rain alone: the vapour terms (L E taken from the surface vs the air's condensation heating net of c_pv T leaving with the precipitation) make up the rest. Planet residual 4.00 W m⁻² against 44.5 W m⁻² absorbed at the top. |
+| Same run, books in the shared water reference (`atmosphere_reference_residual`, `reference_exchange`): the air's energy E_R = E_a + ∫ `water_reference_energy` (liquid water at its triple point, as the surface), its sources the weather thread's `sensible_heating`, `evaporation_enthalpy`, `precipitation_enthalpy`, `water_mass_energy` | r_a,R = ΔE_R − (F_top − R_s + sensible + h_E − h_P + dry-air term + ΔD) | \|r_a,R\| < 1 W m⁻², \|exchange_R\| < 5 W m⁻² (bounds written before the first run) | pass: r_a,R −0.038 W m⁻² (as r_a), exchange 4.04 → 1.45 W m⁻², planet residual 4.00 → 1.41 W m⁻². What remains is what the two sides book differently for the same crossing: precipitation leaves the air at the temperature where it formed but enters the surface at the skin's, and the boundary layer's sensible heating of E is not the surface-layer flux the surface lost |
 | Same run | runs without error; every skin temperature within 180–340 K | — | pass: 256.5–301.3 K |
 
 \* Amended before the gate was applied: the first run (2 days, 30 min
@@ -110,13 +111,16 @@ check, since the ocean's 2×10¹⁹ kg rounds to ~4×10³ kg; it also showed the
 run is too slow for CI, so it was shortened to 1 day in 1 h steps.
 
 ## Known limitations
-- The planet's energy does not close exactly: the atmosphere counts
+- The planet's energy does not close exactly. In E the atmosphere counts
   vapour as c_pv T (zero at 0 K) and its condensate and precipitation as
   carrying nothing, while the surface uses TEOS-10/IAPWS-06 enthalpies, so
   water crossing the interface changes energy by the difference of the two
-  references (the exchange term). Closing it needs one water reference in
-  the atmosphere (precipitation leaving with its enthalpy). The ocean Q
-  flux, when set, is outside the surface ledger.
+  references (`exchange`, ~L_v (P − E) on a day that rains out more than it
+  evaporates). In the shared reference (`reference_exchange`) that term is
+  gone; ~1.4 W m⁻² remains, because precipitation is not warmed or cooled
+  to the skin on its way down and the boundary layer's heating of E
+  differs from the surface-layer flux. The ocean Q flux, when set, is
+  outside the surface ledger.
 - Runoff is held in a ledger on each land tile until rivers route it.
 - Test radiation is grey (an idealisation for verification); real gas
   optics come from the radiation crate.

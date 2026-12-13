@@ -188,5 +188,17 @@ fn a_day_of_earth_climate_conserves_water() {
     assert!(w(e.atmosphere_residual()).abs() < 1.0);
     assert!((e.surface_residual() / gross_heat).abs() < 1e-9);
     assert!(w(e.exchange()).abs() < 5.0);
+    // The same books with the air's water in the surface's reference
+    // (liquid at the triple point): no L_v (P − E) term left between them.
+    eprintln!(
+        "reference W/m²: ΔW_R {:.4}, sensible {:.4}, evaporation h {:.4}, precipitation h {:.4}, dry-air term {:.4}; residuals atmosphere {:.4}, exchange {:.4}, planet {:.4}",
+        w(e.water_reference), w(e.sensible), w(e.evaporation_enthalpy),
+        w(e.precipitation_enthalpy), w(e.water_mass),
+        w(e.atmosphere_reference_residual()),
+        w(e.reference_exchange()),
+        w(e.planet_reference_residual())
+    );
+    assert!(w(e.atmosphere_reference_residual()).abs() < 1.0);
+    assert!(w(e.reference_exchange()).abs() < 5.0);
     assert!(t_min > 180.0 && t_max < 340.0);
 }
