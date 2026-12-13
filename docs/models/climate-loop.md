@@ -87,6 +87,35 @@ Pre-registered checks (written before the first full run):
 | Stability | every skin temperature | 180–340 K |
 | Clear-sky top of atmosphere, mean of the last 10 days of a run of at least 20 days | CERES EBAF Ed4.0: clear-sky OLR 268 W m⁻², clear-sky absorbed solar 287 W m⁻² (Wild et al. 2019, Clim. Dyn. 52, doi:10.1007/s00382-018-4413-y, quoting CERES) | each within ±15 W m⁻² (the surface albedo has no vegetation and the slab has not reached equilibrium; a looser match would point at the radiation or the surface) |
 
+First results (2026-12-13, T21 L20, 1 h steps, from main at 1a85336):
+
+| Check | Run with clouds, 30 days | Clear-sky radiation, 16 days |
+| --- | --- | --- |
+| Water | pass, ≤ 1.0 × 10⁻¹³ | pass, ≤ 2.8 × 10⁻¹⁴ |
+| r_s | pass, ≤ 1.7 × 10⁻¹¹ W m⁻² | pass, ≤ 1.1 × 10⁻¹¹ W m⁻² |
+| r_a | pass, \|r_a\| ≤ 0.39 W m⁻² | pass, ≤ 0.53 W m⁻² |
+| Exchange as registered (E books) | **fail**: 92 W m⁻² on day 1, then up to 22; ≈ L_v (P − E) | **fail**, same cause |
+| Exchange in the shared water reference† | day 1 **fail** (12.8), days 2–30 ≤ 4.7 W m⁻² | days 1–2 **fail** (13.1, 5.5), then ≤ 4.0 |
+| Skins | pass, 203–320 K | pass, 205–312 K |
+| Clear-sky OLR, last 10 days‡ | — | **fail**: 237.9 W m⁻² (days 7–16) vs 268 ± 15 |
+| Clear-sky ASR, same days‡ | — | pass: 285.3 vs 287 ± 15 |
+
+All-sky, last 10 days: OLR 218.0, ASR 245.8, net +27.8 W m⁻² (from +56
+on day 5), T_s 284.5 K, P 2.95 and E 3.31 mm d⁻¹, Antarctic sea ice
+2.8 × 10⁶ km² by day 30. The run is far from equilibrium: the idealised
+start's stratosphere (150–180 K at σ = 0.025–0.075, still 180–210 K at
+day 30) and the 50 m slab need months to years; the clear-sky OLR failure
+is read against that, not yet against the radiation.
+
+† Amended after the first runs: the exchange as registered is dominated by
+L_v (P − E), the air holding vapour without its latent heat, which is a
+difference of references, not of physics. The shared-reference
+exchange (`reference_exchange`, from #80's fields) is the measure kept.
+‡ The registered window needs ≥ 20 days; the clear-sky run stopped at
+step 388 (day 17) with NaN rain in one column (30.5° S, 0° E; the
+start-of-step air was handed to the weather thread), so the numbers are
+days 7–16 and the check is to be repeated.
+
 ## Numerical method
 Sequential coupling, first order in time (the surface answers the
 atmosphere's step; its correction is applied one step late, which keeps
