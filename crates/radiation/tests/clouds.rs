@@ -263,3 +263,43 @@ fn heating_closes_the_budget_and_night_has_no_sunlight() {
     let night = run(&s, &c, 0.0, 1.0, 2000.0);
     assert!(night.sw_down.iter().chain(&night.sw_up).all(|&f| f == 0.0));
 }
+
+/// Effective radii diagnosed from the column (Martin 1994, Sun 2001) are
+/// those of the point formulas at the layer's in-cloud water content, and
+/// drive the same all-sky calculation.
+#[test]
+fn diagnosed_effective_radii() {
+    use worldsim_radiation::effective_radius::{self, DropletSource};
+    let s = setup();
+    let nk = s.p.layers();
+    let mut c = Cloud::clear(nk);
+    let kl = layer_at(&s, 85_000.0);
+    let ki = layer_at(&s, 30_000.0);
+    c.fraction[kl] = 0.8;
+    c.lwp[kl] = 0.08;
+    c.fraction[ki] = 0.5;
+    c.iwp[ki] = 0.01;
+    let col = column(&s, 0.5);
+    let src = DropletSource {
+        land_fraction: 0.0,
+        ccn: None,
+    };
+    let (rl, ri) = effective_radius::diagnose(&col, &c.fraction, &c.lwp, &c.iwp, &src, 0.5);
+    let r_d = worldsim_constants::si::K * worldsim_constants::si::N_A
+        / worldsim_radiation::rayleigh::dry_air_molar_mass(415e-6);
+    let content = |k: usize, w: f64| {
+        let dp = s.p.p_half[k + 1] - s.p.p_half[k];
+        let p = 0.5 * (s.p.p_half[k] + s.p.p_half[k + 1]);
+        w * 9.80665 / dp * p / (r_d * s.p.t_layer[k]) / c.fraction[k]
+    };
+    let want_l = effective_radius::liquid(content(kl, 0.08), 0.0, &src);
+    let want_i = effective_radius::ice(content(ki, 0.01), s.p.t_layer[ki], 0.5);
+    println!("re liquid {want_l}, ice {want_i}");
+    assert!((rl[kl] - want_l).abs() < 1e-18 && (ri[ki] - want_i).abs() < 1e-18);
+    assert!(want_l > 5e-6 && want_l < 20e-6);
+    assert!(want_i > 10e-6 && want_i < 100e-6);
+    c.rel = rl;
+    c.rei = ri;
+    let out = run(&s, &c, 0.5, 1.0, 2000.0);
+    assert!(out.sw_up[0].is_finite() && out.lw_up[0].is_finite());
+}

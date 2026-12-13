@@ -38,6 +38,7 @@ pub mod cloud_optics;
 pub mod column;
 pub mod continua;
 pub mod continuum;
+pub mod effective_radius;
 pub mod hitran;
 pub mod lbl;
 pub mod lbl_longwave;

@@ -57,6 +57,19 @@ Meador & Weaver (1980) coefficients with the PIFM of Zdunkowski et al.
 (1980), direct beam at μ₀, adding through the regions. Net flux
 F = F↑ − F↓; heating dT/dt = (g/c_p) ∂F/∂p.
 
+**Effective radii** (`worldsim_radiation::effective_radius`, optional;
+the IFS operational defaults). Liquid, Martin et al. (1994): droplet
+number from CCN number C (cm⁻³), N = −1.15·10⁻³C² + 0.963C + 5.30 (sea),
+N = −2.10·10⁻⁴C² + 0.568C − 27.9 (land; land fraction ≥ 0.5), default
+C = 50 (sea) / 900 (land); r_e = (3L/(4πρ_w N k))^(1/3), k = 0.77 (sea),
+0.69 (land), Wood (2000) rain factor, bounded 4–30 µm. Ice, Sun (2001):
+D_e = (1.2351 + 0.0105 T_c)(45.8966 I^0.2214 + 0.7957 I^0.2535 (T − 83.15))
+µm (I in-cloud ice water content in g m⁻³), bounded by
+20 + 40 cos φ µm below and 155 µm above; r_e = (3√3/8) D_e. In-cloud
+contents from the water path: W g/Δp · ρ / c with ρ = p/(R_d T) at the
+layer midpoint pressure. Exact exponents and 273.15 K are used where the
+IFS truncates (0.333, 0.666) and uses 273.16 K (< 0.3 % in r_e).
+
 ## Sources
 - R. J. Hogan & A. Bozzo, "A flexible and efficient radiation scheme for
   the ECMWF model", J. Adv. Model. Earth Syst. 10, 1990 (2018),
@@ -87,6 +100,13 @@ F = F↑ − F↓; heating dT/dt = (g/c_p) ∂F/∂p.
   W. Zdunkowski, R. M. Welch & G. Korb, Beitr. Phys. Atmos. 53, 147 (1980).
 - Q. Fu, P. Yang & W. B. Sun, J. Atmos. Sci. 54, 2799 (1997) (longwave
   two-stream with scattering, γ₁, γ₂ above).
+- G. M. Martin, D. W. Johnson & A. Spice, J. Atmos. Sci. 51, 1823 (1994)
+  (droplet effective radius); R. Wood, Q. J. R. Meteorol. Soc. 126, 3309
+  (2000) (drizzle adjustment); Z. Sun & L. Rikus, Q. J. R. Meteorol. Soc.
+  125, 3037 (1999) and Z. Sun, ibid. 127, 267 (2001) (ice effective
+  size); IFS implementation ecrad `ifs/liquid_effective_radius.F90`
+  (NRADLP = 2), `ifs/ice_effective_radius.F90` (NRADIP = 3),
+  defaults in `ifs/yoerad.F90`.
 - R. J. Hogan & M. Matricardi, J. Adv. Model. Earth Syst. 14 (2022),
   doi:10.1029/2022MS003033 (ecCKD g-point spectral definition).
 
@@ -138,13 +158,17 @@ independent-column average; without clear-sky scattering it is.
 | Random vs maximum overlap of adjacent half-covered layers | more reflection | > 10 W m⁻² | pass (281 vs 238) |
 | Inhomogeneity lowers albedo (FSD 1.5 vs 0.1) | plane-parallel albedo bias | sign | pass |
 | Column heating closes the energy budget | flux divergence | 1e-9 rel | pass |
+| Martin droplet number at default CCN (sea 50.575 cm⁻³) and r_e(0.3 g m⁻³) = 12.25 µm sea, 6.92 µm land | formula; observed 10–14 µm marine Sc | 0.01 µm | pass |
+| r_e ∝ L^(1/3), bounds 4–30 µm, rain enlarges, more CCN shrinks | formula | 1e-12 | pass |
+| Sun (2001) D_e at −40 °C, 0.01 g m⁻³ = 43.8 µm; latitude bounds 60/20 µm; 155 µm cap | formula | 0.01 µm | pass |
+| Column diagnosis = point formulas at in-cloud content | definition | 1e-18 m | pass |
 
 ## Known limitations
 - No direct line-by-line or ecRad output comparison of cloudy fluxes yet:
   the ecRad `test/ifs/ecrad_meridian` reference includes 13 aerosol
   species, so it needs the aerosol optics port first (next step).
-- Effective radii must be supplied; the IFS diagnoses (Martin et al. 1994
-  liquid, Sun & Rikus 1999 / Sun 2001 ice) are not yet ported.
+- The effective-radius diagnosis is empirical (fits to aircraft data);
+  CCN defaults are fixed numbers until aerosols are prognostic.
 - No 3D effects (SPARTACUS), no snow/rain optics, no aerosol–cloud
   interaction.
 - The clear-sky longwave of `compute_all_sky` (diffusivity, linear source)
