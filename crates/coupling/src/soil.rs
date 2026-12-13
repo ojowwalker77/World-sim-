@@ -24,7 +24,7 @@
 //! Model card: `docs/models/soil-properties.md`.
 
 use worldsim_thermo::ice::ice_ih;
-use worldsim_thermo::seawater::{gibbs_si, STANDARD_PRESSURE};
+use worldsim_thermo::seawater::{water_part_si, STANDARD_PRESSURE};
 use worldsim_thermo::transport::{
     ice_ih_thermal_conductivity_si, seawater_thermal_conductivity_si,
 };
@@ -145,11 +145,11 @@ impl SoilThermal {
 }
 
 fn water_volume(t: f64) -> f64 {
-    gibbs_si(0.0, t, P0).g_p
+    water_part_si(t, P0).g_p
 }
 
 fn water_cp(t: f64) -> f64 {
-    -t * gibbs_si(0.0, t, P0).g_tt
+    -t * water_part_si(t, P0).g_tt
 }
 
 fn ice_props(t: f64) -> Result<(f64, f64), SurfaceError> {

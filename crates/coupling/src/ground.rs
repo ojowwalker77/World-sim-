@@ -32,10 +32,15 @@
 use std::sync::OnceLock;
 
 use worldsim_constants::typed;
-use worldsim_thermo::seawater::{freezing_temperature_si, gibbs_si, STANDARD_PRESSURE};
+use worldsim_thermo::ice::ice_ih;
+use worldsim_thermo::seawater::{freezing_temperature_si, water_part_si, STANDARD_PRESSURE};
+use worldsim_units::prelude::*;
 use worldsim_units::si::acceleration::meter_per_second_squared;
+use worldsim_units::si::available_energy::joule_per_kilogram;
+use worldsim_units::si::pressure::pascal;
+use worldsim_units::si::specific_heat_capacity::joule_per_kilogram_kelvin;
+use worldsim_units::si::thermodynamic_temperature::kelvin;
 
-use crate::sea_ice::ice_enthalpy;
 use crate::soil::SoilThermal;
 use crate::soil_water::{
     BottomBoundary, FaceMean, Retention, SoilWaterColumn, SoilWaterError, SurfaceMean, TopBoundary,
@@ -68,11 +73,11 @@ fn water_constants() -> Result<WaterConstants, SurfaceError> {
         return Ok(*c);
     }
     let t_melt = freezing_temperature_si(0.0, P0)?;
-    let gw = gibbs_si(0.0, t_melt, P0);
+    let gw = water_part_si(t_melt, P0);
     let h_melt = gw.g - t_melt * gw.g_t;
     let c = WaterConstants {
         t_melt,
-        latent: h_melt - ice_enthalpy(t_melt)?,
+        latent: h_melt - ice(t_melt)?.0,
         rho: 1.0 / gw.g_p,
         h_melt,
         cp_melt: -t_melt * gw.g_tt,
@@ -87,19 +92,26 @@ fn water_constants() -> Result<WaterConstants, SurfaceError> {
 /// capacity.
 fn liquid(t: f64, c: &WaterConstants) -> (f64, f64) {
     if t >= c.t_melt {
-        let gw = gibbs_si(0.0, t, P0);
+        let gw = water_part_si(t, P0);
         (gw.g - t * gw.g_t, -t * gw.g_tt)
     } else {
         (c.h_melt + c.cp_melt * (t - c.t_melt), c.cp_melt)
     }
 }
 
-/// Specific enthalpy (J/kg) and heat capacity of ice Ih at `t` K
-/// (IAPWS-06), by a centred difference for the capacity.
+/// Specific enthalpy (J/kg) and isobaric heat capacity (J/(kg K)) of ice
+/// Ih at `t` K and the sea-surface pressure (IAPWS-06), from one
+/// evaluation of the Gibbs function.
 fn ice(t: f64) -> Result<(f64, f64), SurfaceError> {
-    let h = ice_enthalpy(t)?;
-    let (a, b) = (t - 1e-3, (t + 1e-3).min(273.16));
-    Ok((h, (ice_enthalpy(b)? - ice_enthalpy(a)?) / (b - a)))
+    let s = ice_ih(
+        ThermodynamicTemperature::new::<kelvin>(t),
+        Pressure::new::<pascal>(P0),
+    )?;
+    Ok((
+        s.enthalpy().get::<joule_per_kilogram>(),
+        s.isobaric_heat_capacity()
+            .get::<joule_per_kilogram_kelvin>(),
+    ))
 }
 
 /// One layer of ground: thickness (m), finite-volume cells, hydraulic

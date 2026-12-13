@@ -14,6 +14,7 @@ worldsim-solids = { path = "../solids" }
 worldsim-fluids = { path = "../fluids" }
 worldsim-chemistry = { path = "../chemistry" }
 worldsim-integrate.workspace = true
+rayon = "1.10"
 
 [dev-dependencies]
 worldsim-verify.workspace = true

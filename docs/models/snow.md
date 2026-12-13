@@ -126,6 +126,17 @@ drains to the slab (`sea-ice.md`).
 Seasonal snow, ρ ≤ 600 kg m⁻³ for the conductivity fit (extrapolated above,
 reaching 1.9 W m⁻¹ K⁻¹ at ice density). Flat ground (no slope term in σ).
 Layers aim at a target mass (10 kg m⁻² by default) and split/merge.
+New snow joins the top layer while that is below the target, and always
+when the fall itself is below a hundredth of the target (the merge
+threshold): the first Earth run had the atmosphere's microphysics
+deliver 10⁻⁴⁶ kg m⁻² s⁻¹ of snow onto a full top layer, which then
+became a layer of 5×10⁻⁴³ kg m⁻² whose enthalpy per mass was not finite.
+A fall of less than the minimum pack (10⁻³ kg m⁻², the mass below which
+a pack is handed to the ground) on bare ground or bare sea ice does not
+start a pack: it melts on arrival, its latent heat of fusion taken from
+the skin (reported as `snowmelt`), as snow falling on open water already
+did. The same run started a pack of 10⁻¹⁰ kg m⁻² that then took
+0.1 kg m⁻² of rain and had no finite temperature.
 
 ## Conserved quantities
 Water: snow + runoff + sublimation exactly (extensive sums). Energy: every

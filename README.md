@@ -373,6 +373,15 @@ stepped together. The planet's water (air, clouds, oceans, ice, snow, soil
 and runoff) stays balanced to 10⁻¹³ of everything that moved over a day.
 Model card `docs/models/climate-loop.md`.
 
+**Present-day Earth** (`worldsim-coupling::earth`, `examples/earth_climate.rs`)
+
+The planet as it is: continents and ice sheets from the Natural Earth map
+(28.9 % land, 2.7 % glaciated), CO₂, CH₄, N₂O and a zonal ozone
+climatology from the RFMIP present-day experiment, ecCKD radiation with
+clouds, land on loam ground with CLM5 soil albedo, ice sheets under snow,
+a 50 m slab ocean with sea ice. The example runs it for any number of
+days and writes daily global diagnostics and zonal means.
+
 **Atmosphere–surface coupling** (`worldsim-coupling::atmosphere_surface`)
 
 Land, ocean and sea ice under the global atmosphere: each step the

@@ -661,9 +661,15 @@ impl LandColumn {
     /// Advances skin and soil by `dt` s, backward Euler: the skin balance
     /// and the soil are solved together at the end of the step.
     pub fn step(&mut self, dt: f64, f: &SurfaceForcing) -> Result<SurfaceExchange, SurfaceError> {
-        if !self.snow.is_empty() || f.snow > 0.0 {
+        if !self.snow.is_empty() || dt * f.snow >= crate::snow::MIN_PACK {
             return self.step_snow(dt, f);
         }
+        // A fall too light to start a pack (below the mass at which a pack
+        // is handed to the ground anyway) melts on arrival: its latent heat
+        // of fusion is taken from the skin and the water enters the ground
+        // with the rain. A pack of 10⁻¹⁰ kg m⁻² taking 0.1 kg m⁻² of rain
+        // has no finite temperature (first Earth run).
+        let melt = latent_heat_fusion_triple_point() * f.snow;
         let sigma = exact::stefan_boltzmann();
         let ts0 = self.t_skin;
         let view = self.view(f.pressure);
@@ -678,7 +684,7 @@ impl LandColumn {
         let mut e_water = f.evaporation;
         for _ in 0..8 {
             let e_guess = f.evaporation + de_dts * (ts - ts0);
-            let p = self.begin_ground(dt, f.rain - e_guess + self.held_melt / dt, ts)?;
+            let p = self.begin_ground(dt, f.rain + f.snow - e_guess + self.held_melt / dt, ts)?;
             let into_soil = |t: f64| self.heat_into(dt, t, p.as_ref());
             // Newton on the skin balance with G linearised about the
             // current iterate (G is nonlinear in frozen ground, where
@@ -692,12 +698,16 @@ impl LandColumn {
                     let r = sw + eps * (f.longwave_down - sigma * ts.powi(4))
                         - (f.sensible + f.dsensible_dts * dts)
                         - lat * (f.evaporation + de_dts * dts)
+                        - melt
                         - (ga + g1 * (ts - ta));
                     let dr = -4.0 * eps * sigma * ts.powi(3) - f.dsensible_dts - lat * de_dts - g1;
                     (r, dr)
                 };
                 ts = solve_decreasing(balance, ts, 0.0)?;
-                if ts == ta {
+                // Converged once the re-linearisation moves the skin by
+                // less than 10 nK: G's linearisation error is then
+                // ½ G'' (10⁻⁸ K)², far below round-off of the balance.
+                if (ts - ta).abs() <= 1e-8 {
                     break;
                 }
             }
@@ -724,7 +734,7 @@ impl LandColumn {
         // skin's own.
         let e = if pending_used { e_water } else { e_skin };
         if matches!(self.body, Body::Conduction { .. }) {
-            self.ground_water += dt * (f.rain - e);
+            self.ground_water += dt * (f.rain + f.snow - e);
         }
         // Evaporation the soil could not deliver never reached the air;
         // its latent heat, already taken from the skin, goes to the air
@@ -740,7 +750,7 @@ impl LandColumn {
             latent: lat * (e - unmet_rate),
             longwave_up: eps * sigma * ts.powi(4) + (1.0 - eps) * f.longwave_down,
             shortwave_absorbed: sw,
-            snowmelt: 0.0,
+            snowmelt: melt,
             storage,
             correction: [h + to_sensible - f.sensible, e - unmet_rate - f.evaporation],
         })

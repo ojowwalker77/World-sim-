@@ -62,7 +62,9 @@
 use worldsim_constants::exact;
 use worldsim_thermo::ice::ice_ih;
 use worldsim_thermo::sea_ice::{bulk_enthalpy_si, sea_ice_equilibrium_si};
-use worldsim_thermo::seawater::{freezing_temperature_si, gibbs_si, STANDARD_PRESSURE};
+use worldsim_thermo::seawater::{
+    freezing_temperature_si, gibbs_si, water_part_si, STANDARD_PRESSURE,
+};
 use worldsim_thermo::transport::{
     ice_ih_thermal_conductivity_si, seawater_thermal_conductivity_si,
 };
@@ -261,7 +263,7 @@ impl SeaIceSlab {
         self.cells.iter().try_fold(0.0, |acc, c| {
             let s = cell_state(c.enthalpy / c.mass)?;
             let v = (1.0 - s.liquid) * ice_specific_volume(s.t.min(273.16))?
-                + s.liquid * gibbs_si(0.0, s.t, P0).g_p;
+                + s.liquid * water_part_si(s.t, P0).g_p;
             Ok(acc + c.mass * v)
         })
     }
@@ -336,7 +338,7 @@ impl SeaIceSlab {
     /// Thermal conductivity (W m⁻¹ K⁻¹) and density (kg m⁻³) of a cell.
     fn cell_transport(&self, s: &CellState) -> Result<(f64, f64), SurfaceError> {
         let v_i = ice_specific_volume(s.t.min(273.16))?;
-        let v_w = gibbs_si(0.0, s.t, P0).g_p;
+        let v_w = water_part_si(s.t, P0).g_p;
         let v = (1.0 - s.liquid) * v_i + s.liquid * v_w;
         let k = match self.conductivity {
             IceConductivity::Constant(k) => k,
@@ -360,7 +362,8 @@ impl SeaIceSlab {
         let de_dts = f.devaporation_dqs * view.dqs_dts;
         let e0 = self.enthalpy();
         let m0 = self.total_mass();
-        if self.ice_covered() && (!self.snow.is_empty() || f.snow > 0.0) {
+        // A fall too light to start a pack melts on arrival (below).
+        if self.ice_covered() && (!self.snow.is_empty() || dt * f.snow >= crate::snow::MIN_PACK) {
             return self.step_snow(dt, f, e0, m0);
         }
         // Fresh water: rain and snow join the slab, evaporation leaves it,

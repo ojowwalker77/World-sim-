@@ -41,7 +41,7 @@
 use std::sync::OnceLock;
 
 use worldsim_constants::typed;
-use worldsim_thermo::seawater::{freezing_temperature_si, gibbs_si, STANDARD_PRESSURE};
+use worldsim_thermo::seawater::{freezing_temperature_si, water_part_si, STANDARD_PRESSURE};
 use worldsim_units::si::acceleration::meter_per_second_squared;
 
 use crate::soil::Hydraulics;
@@ -53,7 +53,7 @@ static WEIGHT: OnceLock<(f64, f64)> = OnceLock::new();
 fn water_weight_and_compressibility() -> (f64, f64) {
     *WEIGHT.get_or_init(|| {
         let t = freezing_temperature_si(0.0, STANDARD_PRESSURE).expect("pure water freezes");
-        let g = gibbs_si(0.0, t, STANDARD_PRESSURE);
+        let g = water_part_si(t, STANDARD_PRESSURE);
         let grav = typed::standard_gravity().get::<meter_per_second_squared>();
         (grav / g.g_p, -g.g_pp / g.g_p)
     })
