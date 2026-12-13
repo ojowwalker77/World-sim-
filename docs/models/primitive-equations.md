@@ -137,6 +137,34 @@ of the latent energy. Flux corrections are reported as
 `correction_energy()` (`SurfaceExchange::correction_heating` per step,
 ΔH + (c_p,v − c_p) T ΔE).
 
+**Energy in the water reference shared with the surface** (liquid water
+at its triple point, u = s = 0, as IAPWS-95, TEOS-10 and IAPWS-06;
+`water_enthalpy.rs`): liquid h_l(T) from the TEOS-10 pure-water Gibbs
+function at 101 325 Pa, ice from IAPWS-06, vapour the model's ideal
+vapour h_v(T) = h_l(T_t) + L_v(T_t) + c_p,v (T − T_t). With
+`water_reference_energy()` = Σ m [q (h_v − c_p,v T) + q_c (h_l − c_p T) +
+q_i (h_i − c_p T)] (E counts condensate as dry air), E_R = E + ∫
+water_reference_energy, and per step (`SurfaceExchange`, W m⁻²):
+
+ΔE_R = radiation (net down at top − at surface) + `sensible_heating` +
+`evaporation_enthalpy` − `precipitation_enthalpy` + `water_mass_energy`
++ (dynamics' error).
+
+- `sensible_heating`: E change of non-radiative, non-precipitating column
+  physics minus E's count of the vapour it adds (measured; it differs from
+  the surface-layer `energy_into_atmosphere` because the boundary layer
+  mixes dry static energy s = c_p T + gz, whose column integral is not E:
+  by 3 W m⁻² in the first hour of a spin-up from rest, then ~0.25 W m⁻²).
+- `evaporation_enthalpy`: Σ h_v(T_k) q̇_k m_k of that vapour.
+- `precipitation_enthalpy`: what E_R loses in convection, saturation
+  adjustment and microphysics beyond the dry-air term, i.e. the enthalpy
+  precipitation carries out at the temperature where it formed (no heat
+  exchange while falling), plus the small mismatch between h_v − h_l and
+  the schemes' latent heats.
+- `water_mass_energy`: −c_p Σ T_k ẇ_k m_k: water sources and sinks do not
+  change p_s, so rain leaving is replaced by dry air and evaporation
+  displaces dry air.
+
 ## Clouds
 With `Moisture::water_vapour().with_clouds(WarmRain::default())` the
 model carries cloud liquid water q_c (advected like q). After each step
@@ -256,6 +284,9 @@ intended filtering of fast waves, and it sets the error at long steps.
 | Low liquid cloud (LWP 204 g m⁻², top 285 K) under overhead Sun and at night | surface net SW falls > 40 %; surface LW loss falls > 20 W m⁻²; \|ΔOLR\| < 15 W m⁻² | — | SW 994 → 431, LW loss 67 → 14: pass; ΔOLR −15.8: **failed** (bound too tight for a 285 K top under a 70 %-RH column; asserted at 20) |
 | Ice cloud (IWP 46 g m⁻², 230–245 K) at night | OLR falls > 15 W m⁻²; surface LW change < 10 W m⁻² | — | OLR 278 → 204: pass; surface +13.7: **failed** (optically thick ice cloud, window open in a 70 %-RH column; asserted at 20) |
 | Earth preset + cloudy CKD radiation, T10 L8, 6 h at 1 h | finite, clouds present, ΔE closes with reported terms | 2 × 10⁻³ of gross | pass (−7.7 × 10⁻⁴; mean OLR 225 W m⁻²) |
+| Water enthalpies vs IAPWS-95 (CoolProp), 273–310 K; L_f from IAPWS-06 | liquid at 101 325 Pa; saturated vapour; 333.4 kJ/kg | 0.1, 1, 0.5 kJ/kg | pass (≤ 0.1 J/kg; ≤ 0.59 kJ/kg; 333.42) |
+| Earth preset 12 h budget in the water reference (as the E row) | ΔE_R = radiation + sensible + evaporation − precipitation enthalpy + dry-air term; residual vs the E residual | 10⁻⁴ of gross | pass after replacing `energy_into_atmosphere` by the measured `sensible_heating` (first attempt with the surface-layer flux failed: 5.7 × 10¹⁸ J apart in the first hour) |
+| Saturation adjustment only (no clouds), grid water, T10 L8, 6 h | E_R residual = E residual | 10⁻⁶ of latent energy | first with h_v = h_l + L_v(T): **failed** (5.6 × 10¹⁷ J apart: the reference vapour's slope ≠ the model's c_p,v); with the model's ideal vapour: pass (identical) |
 | Dry-air c_p⁰ (Lemmon et al. 2000 ideal-gas part), 200–310 K | CoolProp `Cp0mass` for `Air` | 10⁻⁵ relative | pass (−5.7 × 10⁻⁶ = Lemmon's R 8.314 51 vs CODATA's) |
 
 The JW06 balanced state itself is not band-limited (cos³φ), so at T21–T42

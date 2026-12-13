@@ -33,6 +33,7 @@
 use crate::clouds::{MicrophysicsColumn, WarmRain};
 use crate::sphere::{Planet, SphericalHarmonics};
 use crate::tracer_transport::{GaussianCells, TracerTransport};
+use crate::water_enthalpy;
 use rayon::prelude::*;
 use rustfft::num_complex::Complex;
 use worldsim_thermo::humid_air;
@@ -319,6 +320,30 @@ pub struct SurfaceExchange {
     /// adds to the air, W m⁻²: ΔH + (c_p,v − c_p) T_K ΔE in the lowest
     /// layer K.
     pub correction_heating: f64,
+    /// Enthalpy of the water vapour that non-precipitating column physics
+    /// (the boundary layer's evaporation and mixing, flux corrections)
+    /// adds, W m⁻²: Σ_k h_v(T_k) q̇_k Δp_k/g in the reference of
+    /// [`crate::water_enthalpy`] (liquid at the triple point).
+    pub evaporation_enthalpy: f64,
+    /// Heating by non-radiative, non-precipitating column physics (the
+    /// boundary layer, flux corrections, any friction or relaxation),
+    /// measured as the rate of change of E it causes minus E's count of
+    /// the vapour it adds, Σ_k (c_p,v − c_p) T_k q̇_k Δp_k/g; W m⁻². Unlike
+    /// `energy_into_atmosphere` (the surface-layer formula) it includes
+    /// what the boundary layer's mixing of dry static energy does to E.
+    pub sensible_heating: f64,
+    /// Enthalpy carried out of the air by precipitation (convection and
+    /// microphysics), W m⁻², in the same reference: defined so that the
+    /// air's energy E_R = E + water_reference_energy changes by exactly
+    /// −precipitation_enthalpy + water_mass_energy in those processes. It
+    /// leaves at the temperature where it formed (no heat exchange while
+    /// falling).
+    pub precipitation_enthalpy: f64,
+    /// Energy of the dry air that changes of water at fixed p_s create or
+    /// destroy, −c_p Σ_k T_k ẇ_k Δp_k/g (w = total water), W m⁻²: rain
+    /// leaving replaces its mass with dry air, evaporation displaces dry
+    /// air, because p_s does not respond to water sources and sinks.
+    pub water_mass_energy: f64,
 }
 
 impl SurfaceExchange {
@@ -342,6 +367,10 @@ impl SurfaceExchange {
         self.toa_lw_up += w * o.toa_lw_up;
         self.latent_heating += w * o.latent_heating;
         self.correction_heating += w * o.correction_heating;
+        self.evaporation_enthalpy += w * o.evaporation_enthalpy;
+        self.sensible_heating += w * o.sensible_heating;
+        self.precipitation_enthalpy += w * o.precipitation_enthalpy;
+        self.water_mass_energy += w * o.water_mass_energy;
     }
 }
 
@@ -983,7 +1012,11 @@ impl PrimitiveEquations {
             let mut o = [vec![0.0; nk], vec![0.0; nk], vec![0.0; nk], vec![0.0; nk]];
             let mut ex = SurfaceExchange::default();
             let [du, dv, dt, dq] = &mut o;
+            let cpv = col.cp_dry + col.cp_vapour_excess;
             for forcing in &self.forcing {
+                let (dt0, dq0, du0, dv0) = (dt.clone(), dq.clone(), du.clone(), dv.clone());
+                let precip0 = ex.rain + ex.snow;
+                let toa0 = ex.toa_sw_down + ex.toa_lw_up + ex.toa_sw_up;
                 forcing.tendencies(
                     col,
                     &mut ColumnTendency {
@@ -994,6 +1027,38 @@ impl PrimitiveEquations {
                         surface: &mut ex,
                     },
                 );
+                if ex.toa_sw_down + ex.toa_lw_up + ex.toa_sw_up != toa0 {
+                    // Radiation: reported by its fluxes.
+                    continue;
+                }
+                // Energy and water accounting of this forcing in the reference of
+                // `water_enthalpy` (E_R = E + Σ m q (h_v − c_p,v T)).
+                let (mut power, mut offset, mut evap, mut vap, mut mass) =
+                    (0.0, 0.0, 0.0, 0.0, 0.0);
+                for k in 0..nk {
+                    let m = (col.sigma_half[k + 1] - col.sigma_half[k]) * col.ps / col.gravity;
+                    let (tk, x) = (col.t[k], dq[k] - dq0[k]);
+                    power += m
+                        * (col.cp[k] * (dt[k] - dt0[k])
+                            + col.cp_vapour_excess * tk * x
+                            + col.u[k] * (du[k] - du0[k])
+                            + col.v[k] * (dv[k] - dv0[k]));
+                    if x != 0.0 {
+                        let hv = water_enthalpy::vapour(tk, cpv);
+                        offset += m * (hv - cpv * tk) * x;
+                        evap += m * hv * x;
+                        vap += m * col.cp_vapour_excess * tk * x;
+                        mass -= m * col.cp_dry * tk * x;
+                    }
+                }
+                ex.water_mass_energy += mass;
+                if ex.rain + ex.snow != precip0 {
+                    // Precipitating: what E_R lost beyond the dry-air term.
+                    ex.precipitation_enthalpy += mass - power - offset;
+                } else {
+                    ex.evaporation_enthalpy += evap;
+                    ex.sensible_heating += power - vap;
+                }
             }
             (o, ex)
         });
@@ -1011,11 +1076,20 @@ impl PrimitiveEquations {
                 let mut heating = c[i][0];
                 if moist {
                     o[3][k] += self.planet.g * c[i][1] / dp;
-                    heating += self.gas.cp * self.moist_factors().1 * t[k][i] * c[i][1];
+                    let tk = t[k][i];
+                    let vap = self.gas.cp * self.moist_factors().1 * tk * c[i][1];
+                    heating += vap;
+                    ex.evaporation_enthalpy +=
+                        water_enthalpy::vapour(tk, self.gas.cp * (1.0 + self.moist_factors().1))
+                            * c[i][1];
+                    ex.water_mass_energy -= self.gas.cp * tk * c[i][1];
                 }
                 exchange_heating[i] = heating;
             }
             ex.correction_heating = exchange_heating[i];
+            if let Some(c) = &self.correction {
+                ex.sensible_heating += c[i][0];
+            }
             cols.push(o);
             exchange.push(ex);
         }
@@ -1633,10 +1707,18 @@ impl PrimitiveEquations {
                 // Change of c_p,m T (the energy of mass_and_energy).
                 let (t0, q0) = (t_old[k][i], q_old[k][i]);
                 let d = m.cp_vapour / cpd - 1.0;
-                heat[i] += ps[i]
-                    * w
-                    * cpd
-                    * ((1.0 + d * (q0 + dq[i])) * (t0 + dt[i]) - (1.0 + d * q0) * t0);
+                let mk = ps[i] * w;
+                let de = mk * cpd * ((1.0 + d * (q0 + dq[i])) * (t0 + dt[i]) - (1.0 + d * q0) * t0);
+                heat[i] += de;
+                // Water reference accounting (see SurfaceExchange): the
+                // condensate leaves at once, carrying what E_R loses beyond
+                // the dry-air term.
+                let t1 = t0 + dt[i];
+                let o = |t: f64| water_enthalpy::vapour(t, m.cp_vapour) - m.cp_vapour * t;
+                let offset = mk * (o(t1) * (q0 + dq[i]) - o(t0) * q0);
+                let mass = -mk * cpd * t1 * dq[i];
+                self.exchange[i].precipitation_enthalpy += (mass - de - offset) / h;
+                self.exchange[i].water_mass_energy += mass / h;
             }
             let at = self.sht.analysis(dt);
             for (x, y) in self.state.temp[k].iter_mut().zip(&at) {
@@ -1724,20 +1806,45 @@ impl PrimitiveEquations {
                 );
                 // Change of Σ c_p,m T Δp/g (the energy of mass_and_energy).
                 let mut heat = 0.0;
+                // Water reference energy before and after, and the dry-air
+                // energy of the water mass change (see SurfaceExchange).
+                let (mut offset, mut mass) = (0.0, 0.0);
+                let cpv = m.cp_vapour;
+                let reference = |tk: f64, qv: f64, ql: f64, qi: f64| -> f64 {
+                    qv * (water_enthalpy::vapour(tk, cpv) - cpv * tk)
+                        + ql * (water_enthalpy::liquid(tk) - cpd * tk)
+                        + qi * (water_enthalpy::ice(tk) - cpd * tk)
+                };
                 for k in 0..nk {
                     let before = (1.0 + dcp * q0[k][i]) * t0[k][i];
                     let after = (1.0 + dcp * q[k]) * t[k];
-                    heat += cpd * (after - before) * dp[k] / g;
+                    let mk = dp[k] / g;
+                    heat += cpd * (after - before) * mk;
+                    let (l0, i0) = (c0[0][k][i], if ns > 1 { c0[1][k][i] } else { 0.0 });
+                    let i1 = if ns > 1 { ci[k] } else { 0.0 };
+                    let w0 = q0[k][i] + l0 + i0;
+                    let w1 = q[k] + c[k] + i1;
+                    if w1 != w0 || q[k] != q0[k][i] {
+                        offset += mk
+                            * (reference(t[k], q[k], c[k], i1)
+                                - reference(t0[k][i], q0[k][i], l0, i0));
+                        mass -= mk * cpd * t[k] * (w1 - w0);
+                    }
                 }
-                (t, q, [c, ci], out, heat)
+                // E_R changes by heat + offset = −precipitation enthalpy +
+                // dry-air term.
+                let water = [mass - heat - offset, mass];
+                (t, q, [c, ci], out, heat, water)
             })
             .collect();
         let size = ps.len();
         let mut heat = vec![0.0; size];
         // Per level: increments of T, q, then each condensate species.
         let mut inc = vec![vec![vec![0.0; size]; 2 + ns]; nk];
-        for (i, (t, q, c, out, e)) in results.into_iter().enumerate() {
+        for (i, (t, q, c, out, e, water)) in results.into_iter().enumerate() {
             heat[i] = e;
+            self.exchange[i].precipitation_enthalpy += water[0] / h;
+            self.exchange[i].water_mass_energy += water[1] / h;
             self.rain[i] += (out.rain + out.snow) * h;
             self.exchange[i].rain += out.rain;
             self.exchange[i].snow += out.snow;
@@ -1834,6 +1941,37 @@ impl PrimitiveEquations {
     /// [`PrimitiveEquations::water_budget`]'s third value.
     pub fn latent_energy(&self) -> &[f64] {
         &self.latent_column
+    }
+
+    /// Energy of the air's water relative to E (J m⁻² per grid column),
+    /// in the reference of [`crate::water_enthalpy`]:
+    /// Σ_k [q (h_v − c_p,v T) + q_c (h_l − c_p T) + q_i (h_i − c_p T)] Δp_k/g.
+    /// E counts vapour as c_p,v T and condensate as dry air, so the air's
+    /// energy with liquid water at the triple point as reference is
+    /// E_R = E + ∫ water_reference_energy dA.
+    pub fn water_reference_energy(&self) -> Vec<f64> {
+        let ps = self.surface_pressure();
+        let mut out = vec![0.0; ps.len()];
+        let Some(m) = self.moisture else {
+            return out;
+        };
+        let cpd = self.gas.cp;
+        for k in 0..self.levels() {
+            let l = self.level(k);
+            for i in 0..ps.len() {
+                let t = l.temperature[i];
+                let mut e =
+                    l.humidity[i] * (water_enthalpy::vapour(t, m.cp_vapour) - m.cp_vapour * t);
+                if l.cloud_water[i] != 0.0 {
+                    e += l.cloud_water[i] * (water_enthalpy::liquid(t) - cpd * t);
+                }
+                if l.cloud_ice[i] != 0.0 {
+                    e += l.cloud_ice[i] * (water_enthalpy::ice(t) - cpd * t);
+                }
+                out[i] += e * self.dsig[k] * ps[i] / self.planet.g;
+            }
+        }
+        out
     }
 
     /// Accumulated energy (J m⁻², per grid column) that the flux corrections
