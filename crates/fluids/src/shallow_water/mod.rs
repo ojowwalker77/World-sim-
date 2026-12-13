@@ -1488,6 +1488,32 @@ impl LineKernel {
     ) -> LineRhs {
         let n = h.len();
         let g = self.g;
+        // Only the stretch holding water (and any face with a prescribed
+        // discharge) can have nonzero tendencies: a dry cell has h = 0, so
+        // every TVD limiter gives it zero depth slope and zero face depths,
+        // and a face between two dry cells carries no flux. Work on that
+        // stretch plus the two-cell reconstruction stencil; the result is
+        // identical to sweeping the whole line, with dry stretches of the
+        // line (hillsides, dry floodplain) costing nothing.
+        let mut wet_lo = h.iter().position(|&x| x > 0.0);
+        let mut wet_hi = h.iter().rposition(|&x| x > 0.0);
+        if mass[0].is_some() {
+            wet_lo = Some(0);
+            wet_hi = wet_hi.or(Some(0));
+        }
+        if mass[1].is_some() {
+            wet_hi = Some(n - 1);
+            wet_lo = wet_lo.or(Some(n - 1));
+        }
+        let (Some(wet_lo), Some(wet_hi)) = (wet_lo, wet_hi) else {
+            return LineRhs {
+                rhs: vec![[0.0; 3]; n - 2 * NG],
+                speed: 0.0,
+                boundary_mass_flux: [0.0; 2],
+            };
+        };
+        // Cells reconstructed, and faces k+1/2 swept.
+        let (c0, c1) = (wet_lo.saturating_sub(2).max(1), (wet_hi + 2).min(n - 2));
         let vel = |k: usize| {
             if h[k] > self.dry {
                 (qn[k] / h[k], qt[k] / h[k])
@@ -1495,37 +1521,45 @@ impl LineKernel {
                 (0.0, 0.0)
             }
         };
-        let un: Vec<(f64, f64)> = (0..n).map(vel).collect();
-        // Face values [west, east] of h, η, u_n, u_t for cells 1..n-1.
-        let mut fh = vec![[0.0; 2]; n];
-        let mut fz = vec![[0.0; 2]; n];
-        let mut fu = vec![[0.0; 2]; n];
-        let mut fv = vec![[0.0; 2]; n];
-        for k in 1..n - 1 {
+        // Scratch arrays cover cells off ..= c1 + 1 (index k − off); the
+        // two end slots stay zero, as dry cells' face values are.
+        let off = c0 - 1;
+        let w = c1 + 2 - off;
+        let un: Vec<(f64, f64)> = (off..off + w).map(vel).collect();
+        // Face values [west, east] of h, η, u_n, u_t for cells c0..=c1.
+        let mut fh = vec![[0.0; 2]; w];
+        let mut fz = vec![[0.0; 2]; w];
+        let mut fu = vec![[0.0; 2]; w];
+        let mut fv = vec![[0.0; 2]; w];
+        for k in c0..=c1 {
             let lim = self.limiter;
             let eta = |m: usize| h[m] + z[m];
+            let i = k - off;
             let sh = lim.slope(h[k] - h[k - 1], h[k + 1] - h[k]);
             let se = lim.slope(eta(k) - eta(k - 1), eta(k + 1) - eta(k));
-            let su = lim.slope(un[k].0 - un[k - 1].0, un[k + 1].0 - un[k].0);
-            let sv = lim.slope(un[k].1 - un[k - 1].1, un[k + 1].1 - un[k].1);
+            let su = lim.slope(un[i].0 - un[i - 1].0, un[i + 1].0 - un[i].0);
+            let sv = lim.slope(un[i].1 - un[i - 1].1, un[i + 1].1 - un[i].1);
             let hw = h[k] - 0.5 * sh;
             let he = h[k] + 0.5 * sh;
             let ew = eta(k) - 0.5 * se;
             let ee = eta(k) + 0.5 * se;
-            fh[k] = [hw, he];
-            fz[k] = [ew - hw, ee - he];
-            fu[k] = [un[k].0 - 0.5 * su, un[k].0 + 0.5 * su];
-            fv[k] = [un[k].1 - 0.5 * sv, un[k].1 + 0.5 * sv];
+            fh[i] = [hw, he];
+            fz[i] = [ew - hw, ee - he];
+            fu[i] = [un[i].0 - 0.5 * su, un[i].0 + 0.5 * su];
+            fv[i] = [un[i].1 - 0.5 * sv, un[i].1 + 0.5 * sv];
         }
-        // Faces k+1/2 for k = NG-1 ..= n-NG-1 (between k and k+1).
+        // Faces k+1/2 for k = NG-1 ..= n-NG-1 (between k and k+1); fluxes
+        // stored at index k − off, zero outside the swept faces.
         let first = NG - 1;
         let last = n - NG - 1;
-        let mut fl = vec![[0.0; 3]; n];
-        let mut fr_n = vec![0.0; n];
+        let mut fl = vec![[0.0; 3]; w];
+        let mut fr_n = vec![0.0; w];
         let mut speed: f64 = 0.0;
-        for k in first..=last {
-            let (hl, zl, ul, vl) = (fh[k][1], fz[k][1], fu[k][1], fv[k][1]);
-            let (hr, zr, ur, vr) = (fh[k + 1][0], fz[k + 1][0], fu[k + 1][0], fv[k + 1][0]);
+        let mut boundary_mass_flux = [0.0; 2];
+        for k in first.max(off)..=last.min(c1) {
+            let i = k - off;
+            let (hl, zl, ul, vl) = (fh[i][1], fz[i][1], fu[i][1], fv[i][1]);
+            let (hr, zr, ur, vr) = (fh[i + 1][0], fz[i + 1][0], fu[i + 1][0], fv[i + 1][0]);
             let zs = zl.max(zr);
             let hls = (hl + zl - zs).max(0.0);
             let hrs = (hr + zr - zs).max(0.0);
@@ -1542,22 +1576,30 @@ impl LineKernel {
                 f[0] = m;
                 f[2] = m * if m >= 0.0 { vl } else { vr };
             }
-            fl[k] = [f[0], f[1] + 0.5 * g * (hl * hl - hls * hls), f[2]];
-            fr_n[k] = f[1] + 0.5 * g * (hr * hr - hrs * hrs);
+            fl[i] = [f[0], f[1] + 0.5 * g * (hl * hl - hls * hls), f[2]];
+            fr_n[i] = f[1] + 0.5 * g * (hr * hr - hrs * hrs);
+            if k == first {
+                boundary_mass_flux[0] = fl[i][0];
+            }
+            if k == last {
+                boundary_mass_flux[1] = fl[i][0];
+            }
         }
-        let mut rhs = Vec::with_capacity(n - 2 * NG);
-        for k in NG..n - NG {
-            let src = 0.5 * g * (fh[k][0] + fh[k][1]) * (fz[k][0] - fz[k][1]);
-            rhs.push([
-                -(fl[k][0] - fl[k - 1][0]) / dx,
-                -(fl[k][1] - fr_n[k - 1] - src) / dx,
-                -(fl[k][2] - fl[k - 1][2]) / dx,
-            ]);
+        // Tendencies: zero outside the window (no flux, no depth there).
+        let mut rhs = vec![[0.0; 3]; n - 2 * NG];
+        for k in NG.max(off + 1)..(n - NG).min(off + w) {
+            let i = k - off;
+            let src = 0.5 * g * (fh[i][0] + fh[i][1]) * (fz[i][0] - fz[i][1]);
+            rhs[k - NG] = [
+                -(fl[i][0] - fl[i - 1][0]) / dx,
+                -(fl[i][1] - fr_n[i - 1] - src) / dx,
+                -(fl[i][2] - fl[i - 1][2]) / dx,
+            ];
         }
         LineRhs {
             rhs,
             speed,
-            boundary_mass_flux: [fl[first][0], fl[last][0]],
+            boundary_mass_flux,
         }
     }
 }

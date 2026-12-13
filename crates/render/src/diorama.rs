@@ -278,7 +278,8 @@ pub fn build(layout: &TownLayout) -> Bvh {
     Bvh::new(m.triangles)
 }
 
-fn bridge(m: &mut MeshBuilder, l: &TownLayout) {
+/// The stone bridge: deck, parapets, piers and gilded lamp finials.
+pub fn bridge(m: &mut MeshBuilder, l: &TownLayout) {
     let x = l.bridge_x;
     let zc = l.river_z(x);
     let half_len = l.river_width / 2.0 + 14.0;
@@ -347,7 +348,8 @@ fn bridge(m: &mut MeshBuilder, l: &TownLayout) {
     }
 }
 
-fn hall(m: &mut MeshBuilder, l: &TownLayout) {
+/// The town hall with its clock tower and gilded spire.
+pub fn hall(m: &mut MeshBuilder, l: &TownLayout) {
     let (cx, cz) = l.hall;
     // Town hall: a two-storey block with a hipped roof and corner
     // pavilions, and a square clock tower with a gilded spire.
@@ -474,7 +476,7 @@ fn houses(m: &mut MeshBuilder, l: &TownLayout) {
 /// `floors` rows of windows `w` × `h` m every `pitch` m, sills 1 m above
 /// each floor of height `storey`.
 #[allow(clippy::too_many_arguments)]
-fn windows(
+pub fn windows(
     m: &mut MeshBuilder,
     cx: f64,
     cz: f64,

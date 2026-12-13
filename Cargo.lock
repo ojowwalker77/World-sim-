@@ -366,6 +366,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "worldsim-demo"
+version = "0.1.0"
+dependencies = [
+ "worldsim-constants",
+ "worldsim-fluids",
+ "worldsim-radiation",
+ "worldsim-render",
+ "worldsim-units",
+ "worldsim-verify",
+]
+
+[[package]]
 name = "worldsim-fluids"
 version = "0.1.0"
 dependencies = [

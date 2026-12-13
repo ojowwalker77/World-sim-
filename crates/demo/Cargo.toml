@@ -1,0 +1,33 @@
+[package]
+name = "worldsim-demo"
+description = "Interactive \"What If\" box: the engine's flood, Sun, sky and wind waves running live in a web page"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+worldsim-constants.workspace = true
+worldsim-fluids = { path = "../fluids" }
+worldsim-radiation = { path = "../radiation" }
+worldsim-render = { path = "../render" }
+worldsim-units.workspace = true
+
+[dev-dependencies]
+worldsim-verify.workspace = true
+
+# The workspace lints, except that `unsafe_code` is denied rather than
+# forbidden: exporting functions from the WebAssembly module needs
+# `#[no_mangle]`, which the lint counts as unsafe (allowed in `wasm.rs`
+# only).
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+
+[lints.clippy]
+float_cmp = "allow"
+needless_range_loop = "allow"
